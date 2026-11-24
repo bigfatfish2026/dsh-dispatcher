@@ -29,10 +29,16 @@
  * restriction ran (dsh-system-prompt assemble, `orderTools(collected, …)`),
  * and a restriction only filters what a scope *inherits* — a scope's own
  * registrations always stay. Asking `assembly.tools` therefore keeps every
- * section whose tools are registered anywhere, which is all of them. The
- * caller computes the surface (`visibleSurface` in `src/router.ts`): each
- * globally registered name, resolved through `tools.get(name, agentCtx)` so
- * this scope's restrictions answer it, plus that scope's own names.
+ * section whose tools are registered anywhere, which is all of them.
+ *
+ * The surface itself is the caller's, and it has to be the **schemas the model
+ * is actually sent** — `tools.definitions(agent.ctx)` / `tools.schemas(agent.ctx)`
+ * read through the agent's scope, where `ctx` is that scope's own context (see
+ * `visibleSurface` in `src/router.ts` for why `get(name, scope)` is not the
+ * same question: it asks one scope about a name, and a scope does not apply its
+ * own restrictions to itself — `dsh-tools/lib/index.js` `view()`, own layer
+ * loop — so a preset that hid `bash` still read `bash` through the agent's own
+ * `ctx` and kept `tool:bash`).
  *
  * The prose is only a fallback: a section survives if a name inside it is on
  * the surface, but a bare word counts only when the section names no
@@ -192,6 +198,13 @@ export function sectionToolFamily(
  * and `vocabulary` — the allow list, the visible schemas and the section group
  * names — is what makes a word like `bash` count without an underscore, or
  * every "the" and "result" would be a tool.
+ *
+ * `vocabulary` is what the rescue at the bottom of {@link prunesToolSection}
+ * consults, so it must only hold names the session really sends. The allow
+ * list alone is not enough to widen it with: a name this session is whitelisted
+ * for but no longer sends would be picked up out of another section's prose
+ * (`tool:web_search` says "follow up with web_fetch") and keep that section
+ * alive for a tool the model cannot call.
  */
 export function mentionedToolNames(text: string, vocabulary: ReadonlySet<string>): string[] {
   const named = [...new Set([...text.matchAll(MULTI_SEGMENT)].map((match) => match[0]))]
@@ -211,9 +224,17 @@ export function mentionedToolNames(text: string, vocabulary: ReadonlySet<string>
  * session's tool surface — `tool:goal` keeps its place because `create_goal`
  * is there, `tool:browser` goes because no `browser_*` is — or the prose names
  * a tool the surface still has (see {@link mentionedToolNames}). Nothing is
- * inferred from the allow list: a name this session cannot actually call must
- * not keep a section alive, or the model reads guidance for a tool the schema
- * list does not have.
+ * inferred from the allow list beyond that: a name this session cannot
+ * actually call must not keep a section alive, or the model reads guidance for
+ * a tool the schema list does not have.
+ *
+ * The rescue on the last line is judged against `surface` — the tools this
+ * session really sends — and not against the caller's bare vocabulary. The
+ * prose of one section routinely names another plugin's tool
+ * (`tool:web_search` says "follow up with web_fetch", `tool:browser` says
+ * "read browser_snapshot"), and a name that is whitelisted but no longer sent
+ * would otherwise keep the mentioning section alive for a tool the model
+ * cannot call.
  *
  * `surface` is the session's tool surface, not `assembly.tools`; see the
  * module comment for why the distinction is the whole fix.
@@ -266,7 +287,6 @@ interface PruneOptions {
 /** The per-section verdict one pass uses, so the loop below stays one shape. */
 function pruneVerdict(
   assembly: PromptAssembly,
-  allow: readonly string[],
   options: PruneOptions,
 ): (section: PromptSection) => boolean {
   const families = options.families ?? []
@@ -275,7 +295,15 @@ function pruneVerdict(
   }
   const surface =
     options.surface ?? new Set<string>((assembly.tools ?? []).map((tool) => tool.name))
-  const vocabulary = new Set<string>([...allow, ...surface])
+  // The rescue in `prunesToolSection` takes a mentioned name only when the
+  // surface has it, so the vocabulary is the surface and nothing else: the
+  // allow list used to widen it, and a whitelisted name another section's prose
+  // happens to mention (`tool:web_search` says "follow up with web_fetch") then
+  // kept that section alive for a tool the model could not call. The section
+  // groups stay, because a group is how a section names its own family in
+  // prose without an underscore (`tool:shell`: "investigate failures with
+  // bash").
+  const vocabulary = new Set<string>(surface)
   for (const section of assembly.sections) {
     const group = toolSectionGroup(section.name)
     if (group !== undefined) vocabulary.add(group)
@@ -288,18 +316,17 @@ function pruneVerdict(
  *
  * Visibility is the session's tool surface ({@link PruneOptions.surface}); the
  * fallback to `assembly.tools` is for callers with no scope in hand. Nothing
- * here re-derives it from the allow list, so a name that is whitelisted but
- * not registered does not keep a section alive.
+ * here reads an allow list, so a name that is whitelisted but not sent does not
+ * keep a section alive.
  *
  * `options.dropAllToolSections` skips that question and drops the whole family
  * (see {@link PruneOptions}); everything outside the family stays either way.
  */
 export function pruneToolSections(
   assembly: PromptAssembly,
-  allow: readonly string[],
   options: PruneOptions = {},
 ): PruneResult {
-  const prune = pruneVerdict(assembly, allow, options)
+  const prune = pruneVerdict(assembly, options)
 
   const removed: string[] = []
   const sections = assembly.sections.filter((section) => {
@@ -399,7 +426,7 @@ export function bindPromptFilter(
           // 上限算不出来：照旧拿 assembly.tools，宁可多留也不误删。
           surface = new Set<string>((assembled.tools ?? []).map((tool) => tool.name))
         }
-        const { assembly: pruned, removed } = pruneToolSections(assembled, options.allow, {
+        const { assembly: pruned, removed } = pruneToolSections(assembled, {
           dropAllToolSections: options.dropAllToolSections === true,
           ...(options.families !== undefined ? { families: options.families } : {}),
           surface,

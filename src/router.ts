@@ -194,9 +194,64 @@ interface ScopedTools {
   get?(name: string, scope?: unknown): unknown
 }
 
+/** `ctx.tools` as {@link sentSurface} needs it: the model-facing schema list. */
+interface SchemaTools {
+  definitions?(scope?: unknown): readonly { name?: unknown }[] | undefined
+  schemas?(scope?: unknown): readonly { name?: unknown }[] | undefined
+}
+
 /** The `agent.ctx` slice {@link visibleSurface} reads. */
 export interface SurfaceAgent {
   ctx?: unknown
+}
+
+/**
+ * The tool names this session is actually sent, as of now.
+ *
+ * `tools.definitions(agent.ctx)` / `tools.schemas(agent.ctx)` are the exact
+ * projection the turn hands the model (`dsh-tools/lib/types/index.d.ts`:
+ * "definitions after scoped shadowing and restrictions", `schemas` is
+ * `definitions(...).map(projectToolSchema)`), so a name that is not in it is a
+ * name the model cannot call — whatever the registry still answers to.
+ *
+ * That distinction is the point. `agent.ctx` passed as the viewing scope is
+ * *the agent's own* scope, and a scope does not apply its own restrictions to
+ * itself (`dsh-tools/lib/index.js` `view()` merges the chain minus `own`, then
+ * adds `own.tools` unconditionally). A preset that hid `bash` still read
+ * `bash` back through `tools.get(name, agent.ctx)` — which is why
+ * {@link visibleSurface} kept `tool:bash` in a prompt whose schema list had no
+ * `bash`. `definitions`/`schemas` go through the same `view()` and carry the
+ * scope's own registrations too, so nothing the agent registered is lost.
+ *
+ * `schemas` is tried first because it is the projected list the model sees;
+ * `definitions` is the same visible map before projection, used when a host
+ * offers it without `schemas`. Neither is required: a host that has neither
+ * falls back to {@link visibleSurface}.
+ *
+ * @param agent - the session; anything without a `ctx.tools` yields `undefined`.
+ * @returns the sent names, or `undefined` when the host offers neither API.
+ */
+export function sentSurface(agent: SurfaceAgent): Set<string> | undefined {
+  const ctx = agent.ctx as { tools?: SchemaTools } | undefined
+  const tools = ctx?.tools
+  if (tools === undefined) return undefined
+  let listed: readonly { name?: unknown }[] | undefined
+  try {
+    listed =
+      typeof tools.schemas === 'function' ? tools.schemas.call(tools, ctx) : undefined
+    if (listed === undefined && typeof tools.definitions === 'function') {
+      listed = tools.definitions.call(tools, ctx)
+    }
+  } catch {
+    // A registry mid-reload throws: say "unknown" and let the caller fall back.
+    return undefined
+  }
+  if (!Array.isArray(listed)) return undefined
+  const surface = new Set<string>()
+  for (const schema of listed) {
+    if (typeof schema?.name === 'string') surface.add(schema.name)
+  }
+  return surface
 }
 
 /**
@@ -209,10 +264,10 @@ export interface SurfaceAgent {
  * answer "absent", plus the names registered in this scope's own layer, which
  * no restriction can take away.
  *
- * The scope is the one that was reached through: `agent.ctx.tools` is a proxy
- * bound to the agent's scope, and the registry's `get` is looked up on it. The
- * second argument is harmless and matches the documented `get(name, scope)`
- * signature, so it is passed too.
+ * `agent.ctx` is the agent's own scope, so its own restrictions are not
+ * applied (`view()` exempts `own`) — that is why a preset-restricted session
+ * still answers "present" here for names its schema list no longer carries.
+ * {@link sentSurface} is the caller that needs the stricter answer.
  *
  * @param agent - the session; anything without a `ctx.tools` yields an empty set.
  * @param globalNames - global registry names from the plugin context
@@ -379,13 +434,21 @@ interface AgentCoreOptions {
  * the tool surface is a per-agent question and the prompt sections are
  * global. {@link installPresetTrim} is the same thing without a restriction
  * attached, for a session whose tools a preset already trims.
+ *
+ * The surface is read fresh on every assembly and is the **sent** schema list
+ * ({@link sentSurface}) — the names the turn actually offers the model. The
+ * registry probe is only the fallback for a host that exposes neither
+ * `definitions` nor `schemas`: it answers "registered and admitted", which is
+ * strictly wider, so leaning on it is what kept sections for tools a preset
+ * had already hidden.
  */
 function bindAgentCore(
   agent: RouterAgent,
   options: RouterOptions,
   core: AgentCoreOptions,
 ): PromptFilterBinding | undefined {
-  const surface: () => ReadonlySet<string> = () => visibleSurface(agent, globalToolNames(options))
+  const surface: () => ReadonlySet<string> = () =>
+    sentSurface(agent) ?? visibleSurface(agent, globalToolNames(options))
   return bindPromptFilter(agent.ctx, {
     surface,
     allow: core.allow,
