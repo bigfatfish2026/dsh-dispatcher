@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_ROUTER_TOOLS } from '../src/config'
+import { DEFAULT_PROMPT_SECTION_FAMILIES, DEFAULT_ROUTER_TOOLS } from '../src/config'
 import {
   installPromptFilter,
+  matchesToolPattern,
   mentionedToolNames,
   pruneToolSections,
   prunesToolSection,
@@ -162,6 +163,96 @@ describe('sectionToolFamily', () => {
     expect(sectionToolFamily('harness:identity')).toBeUndefined()
     expect(sectionToolFamily('plan:policy')).toBeUndefined()
     expect(sectionToolFamily('dispatcher:handoff')).toBeUndefined()
+  })
+})
+
+describe('matchesToolPattern', () => {
+  it('reads a star on either end as a wildcard, not a literal', () => {
+    // The default table writes the shared resource section as `*mcp_resource*`.
+    // A single-star parser keeps the second star as text and matches nothing.
+    for (const tool of ['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource']) {
+      expect(matchesToolPattern(tool, '*mcp_resource*')).toBe(true)
+    }
+    expect(matchesToolPattern('read', '*mcp_resource*')).toBe(false)
+  })
+
+  it('still anchors the pattern to the whole name', () => {
+    expect(matchesToolPattern('browser_navigate', 'browser*')).toBe(true)
+    expect(matchesToolPattern('read_browser', 'browser*')).toBe(false)
+    expect(matchesToolPattern('create_goal', '*_goal')).toBe(true)
+    expect(matchesToolPattern('goal_state', '*_goal')).toBe(false)
+    expect(matchesToolPattern('bash', 'bash')).toBe(true)
+    expect(matchesToolPattern('bashful', 'bash')).toBe(false)
+  })
+
+  it('handles several stars and a star that matches nothing', () => {
+    expect(matchesToolPattern('bili_notify_unread', '*notify*')).toBe(true)
+    expect(matchesToolPattern('job_output', 'job_*')).toBe(true)
+    expect(matchesToolPattern('list_mcp_resources', 'list_*_resources')).toBe(true)
+    expect(matchesToolPattern('mcp__ha__x', 'mcp__*__*')).toBe(true)
+    // `*` matches the empty run too, so the empty name is covered by it; no
+    // tool is named '' and `sectionToolFamily` only ever asks with real names.
+    expect(matchesToolPattern('', '*')).toBe(true)
+  })
+})
+
+describe('the configured table judges the shared resource section through the glob', () => {
+  it('reads the resource tools as members once the table is passed in', () => {
+    const family = sectionToolFamily('mcp-resource-servers', DEFAULT_PROMPT_SECTION_FAMILIES)!
+    expect(family('list_mcp_resources')).toBe(true)
+    expect(family('list_mcp_resource_templates')).toBe(true)
+    expect(family('read_mcp_resource')).toBe(true)
+    expect(family('read')).toBe(false)
+  })
+
+  it('prunes the section once none of the three tools is sent', () => {
+    // The table row is consulted before the built-in MCP branch, so this is the
+    // path the plugin actually takes. A literal tail star made all three false,
+    // so the verdict fell through to the prose and a neutral sentence kept it.
+    const section = {
+      name: 'mcp-resource-servers',
+      text: 'Resource tools for the configured servers.',
+    }
+    expect(prunesToolSection(section, new Set(['read']), new Set(['read']), DEFAULT_PROMPT_SECTION_FAMILIES)).toBe(true)
+    expect(
+      prunesToolSection(section, new Set(['read', 'read_mcp_resource']), new Set(['read']), DEFAULT_PROMPT_SECTION_FAMILIES),
+    ).toBe(false)
+  })
+})
+
+describe('a session with no tool list is not pruned', () => {
+  const assembly = {
+    sections: [
+      { name: 'persona:identity', text: 'You are someone.' },
+      { name: 'tool:read', text: 'Read files with read.' },
+      { name: 'tool:bash', text: 'Check the [exit code: N] marker.' },
+    ],
+  }
+
+  it('keeps every section when the surface is empty', () => {
+    // No schema list and no `assembly.tools`: every family test would fail, so
+    // an empty surface used to take the whole prompt's guidance with it.
+    const { removed, assembly: kept } = pruneToolSections(assembly, {
+      surface: new Set(),
+      families: DEFAULT_PROMPT_SECTION_FAMILIES,
+    })
+    expect(removed).toEqual([])
+    expect(kept.sections.map((section) => section.name)).toEqual(['persona:identity', 'tool:read', 'tool:bash'])
+  })
+
+  it('still prunes when the empty surface is the assembly own list', () => {
+    // The same rule holds for the no-scope fallback: `assembly.tools` missing
+    // is "unknown", not "nothing visible".
+    const { removed } = pruneToolSections({ sections: assembly.sections }, { families: DEFAULT_PROMPT_SECTION_FAMILIES })
+    expect(removed).toEqual([])
+  })
+
+  it('still prunes on a real surface, so the guard did not disable the pass', () => {
+    const { removed } = pruneToolSections(assembly, {
+      surface: new Set(['read']),
+      families: DEFAULT_PROMPT_SECTION_FAMILIES,
+    })
+    expect(removed).toEqual(['tool:bash'])
   })
 })
 

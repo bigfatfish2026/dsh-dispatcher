@@ -47,6 +47,8 @@
  * deciding".
  */
 
+import { globMatches } from './tickets/preset-catalog'
+
 /** The slice of one assembled prompt section this module needs. */
 interface PromptSection {
   name: string
@@ -123,17 +125,17 @@ type ToolFamily = (toolName: string) => boolean
 /**
  * Whether one configured pattern covers a tool name.
  *
- * One `*` is allowed and may sit anywhere — `browser*`, `*_goal`, `*mcp_resource*`
- * — because that is all the table needs to say the three shapes plugin authors
- * use (prefix, suffix, infix). Without a `*` the name has to match whole.
+ * Any number of `*` may appear, each matching any run of characters including
+ * none — `browser*`, `*_goal`, `*mcp_resource*` (both ends) — and the whole
+ * name is anchored. Without a `*` the name has to match whole.
+ *
+ * The matching itself is {@link globMatches}, the one glob the preset tools
+ * already use: a second implementation here is how `*mcp_resource*` ended up
+ * judged as a literal one, matching only a tool whose name ends in the text
+ * `mcp_resource*`.
  */
 export function matchesToolPattern(tool: string, pattern: string): boolean {
-  const star = pattern.indexOf('*')
-  if (star < 0) return tool === pattern
-  const head = pattern.slice(0, star)
-  const tail = pattern.slice(star + 1)
-  if (!tool.startsWith(head) || tool.length < head.length + tail.length) return false
-  return tool.endsWith(tail)
+  return globMatches(pattern, tool)
 }
 
 /**
@@ -295,6 +297,12 @@ function pruneVerdict(
   }
   const surface =
     options.surface ?? new Set<string>((assembly.tools ?? []).map((tool) => tool.name))
+  // No list at all is "unknown", not "nothing is visible": a host that answers
+  // no schema and hands no `assembly.tools` would otherwise fail every family
+  // test and take the whole prompt's guidance with it. Empty is the only state
+  // that cannot mean anything else — a session that really has no tools has no
+  // sections to keep either way — so it is read as "do not prune".
+  if (surface.size === 0) return () => false
   // The rescue in `prunesToolSection` takes a mentioned name only when the
   // surface has it, so the vocabulary is the surface and nothing else: the
   // allow list used to widen it, and a whitelisted name another section's prose

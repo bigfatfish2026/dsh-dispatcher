@@ -206,40 +206,39 @@ export interface SurfaceAgent {
 }
 
 /**
- * The scope the schema list is read through: the **agent**, not `agent.ctx`.
+ * The scope the schema list is read through: the **agent object itself**, not
+ * its `ctx` and not nothing.
  *
- * `view(scope)` (dsh-tools 0.2.2-rc.5 `lib/index.js:477-508`) takes `own =
- * layers.peek(scope)`, filters the inherited map through every layer on the
- * chain with `layers.every(layer => layer.admits(name))` (:492), and then adds
- * `own.tools` back unconditionally (:497-501). So a restriction only takes a
- * name away when its layer is on the chain *and is not the viewer's own*.
+ * `view(scope)` (dsh-tools 0.2.2-rc.5 `lib/index.js:477-508`) keys layers by
+ * `scope` as given — `own = layers.peek(scope)` (:479), `chainLayers(scope)`
+ * (:478) — and `ScopedLayers.peek` is a plain `Map.get` on that argument
+ * (dsh-scope `lib/index.js:151-154`). The key a session's layer is stored under
+ * is the agent object: `dsh-agent-loop/lib/index.js:552` is
+ * `this.scope = createScope(loopCtx, this)`, so `scopeOf(agent.ctx) === agent`.
  *
- * Where the restriction actually lands: `dsh-agent-preset-registry` mints a
- * generation key per preset (`lib/index.js:512-517`, `createScope(this.owner,
- * key)`) and `dsh-preset-toolset` restricts through that context's `ctx.tools`
- * (`lib/index.js:247`) — so the filter sits on the **generation** layer. The
- * agent key is bound *under* it (`preset-registry` `join()`: `bindScopeParent(key,
- * generation.key)`), which makes the generation layer an ancestor of the agent,
- * not the agent's own.
+ * Measured against the real host (14 global tools, a preset generation allowing
+ * 8): `schemas(agent)` → 8, `schemas(agent.ctx)` → 14, i.e. the ctx object is
+ * not a key in the layer map at all, so `peek` misses, the chain is empty, and
+ * `layers.every(...)` over an empty array admits everything. That — not an
+ * "own layer exemption" — is why the old `schemas(agent.ctx)` answered with
+ * every registered name.
  *
- * The two near misses:
- * - `agent.ctx` is the agent's own key, which `view()` treats as `own` — and
- *   the whitelist this module installs through `agent.ctx.tools.restrict` lands
- *   on *that* layer (:454 / :467 read `scopeOf(this.ctx)`), so it is exempt.
- *   (A preset's filter is a generation ancestor, so `agent.ctx` would still see
- *   it; the dispatcher's own list is what disappears.)
- * - `undefined` is the global view: `chainLayers(undefined)` is empty
- *   (dsh-scope `lib/index.js:162-169`), and `[].every(...)` is `true`, so the
- *   chain filters nothing and the preset's names all come back — wider, not
- *   narrower.
+ * Where a filter lands: `tools.restrict()` stores it on the layer of
+ * `scopeOf(this.ctx)` (:454 / :467). The preset's filter is installed by
+ * `dsh-preset-toolset/lib/index.js:247` through the generation context's
+ * `ctx.tools`, so it sits on the **generation** layer, and
+ * `dsh-agent-preset-registry`'s `join()` binds each agent key under it
+ * (`bindScopeParent(key, generation.key)`) — an ancestor of the agent, on the
+ * agent's chain. The dispatcher's own whitelist is installed through
+ * `agent.ctx.tools.restrict`, so it lands on the agent's own layer, which
+ * `view()` exempts (:482) and re-adds wholesale (:497-501).
  *
- * Asking by the agent puts the generation layer on the chain (filtered) and
- * keeps the agent's own layer exempt (a preset may register a tool there, and
- * `view()` never lets a restriction strip it). That is the list a turn is sent.
+ * `undefined` is the global view: `scopeChainOf(undefined)` is empty
+ * (dsh-scope `lib/index.js:276-280`) and `[].every(...)` is `true`, so the chain
+ * filters nothing and every global name comes back — wider, not narrower.
  *
  * The `tools` instance stays `agent.ctx.tools`: the filters live in *its*
- * `layers` table, and only that service instance reads the same table. A
- * different context would answer about a different registry.
+ * `layers` table, and only that service instance reads the same table.
  */
 
 /** One projection call, or `undefined` when the host has no such API. */
@@ -270,24 +269,28 @@ function readSchemas(tools: SchemaTools, scope: unknown): readonly { name?: unkn
  * `definitions(...).map(projectToolSchema)`), so a name that is not in it is a
  * name the model cannot call — whatever the registry still answers to.
  *
- * The scope matters: see the note above `readSchemas`. Asked by the agent, the
- * preset generation's restriction is on the chain and the sections whose tools
- * it hid are dropped; asked by `agent.ctx` or by nothing, they all came back.
- * The agent's own scope is only a fallback for a host that answers nothing for
- * the agent itself.
+ * The scope matters (see the note above): asked by the agent, the preset
+ * generation's restriction is on the chain and the sections whose tools it hid
+ * are dropped. Nothing else is asked as a fallback — `agent.ctx` answers as its
+ * own layer, where the restriction this module installs is exempt, so falling
+ * back to it when the agent question fails would quietly put back every name
+ * the pass is trying to hide.
  *
- * `schemas` is tried before `definitions` for each scope: it is the projected
- * list the model sees, `definitions` the same visible map before projection.
- * A host with neither falls back to {@link visibleSurface}.
+ * `schemas` is tried before `definitions`: it is the projected list the model
+ * sees, `definitions` the same visible map before projection. A host with
+ * neither yields `undefined`, and the caller falls back to {@link
+ * visibleSurface} — which, like this function, says "unknown" rather than
+ * "nothing visible" when it has no list to work from.
  *
  * @param agent - the session; anything without a `ctx.tools` yields `undefined`.
- * @returns the sent names, or `undefined` when the host offers neither API.
+ * @returns the sent names, or `undefined` when the host offers neither API or
+ *   throws while answering for this scope.
  */
 export function sentSurface(agent: SurfaceAgent): Set<string> | undefined {
   const ctx = agent.ctx as { tools?: SchemaTools } | undefined
   const tools = ctx?.tools
   if (tools === undefined) return undefined
-  const listed = readSchemas(tools, agent) ?? readSchemas(tools, ctx)
+  const listed = readSchemas(tools, agent)
   if (!Array.isArray(listed)) return undefined
   const surface = new Set<string>()
   for (const schema of listed) {

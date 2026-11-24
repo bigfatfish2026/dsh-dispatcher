@@ -827,12 +827,25 @@ describe('sentSurface', () => {
     expect(sentSurface({ ctx: { tools: throwing } })).toBeUndefined()
   })
 
-  it('falls back to the ctx scope when the agent scope answers nothing', () => {
-    // A host that only answers for a ctx scope: the agent question gets no
-    // answer there, so the ctx answer is better than none.
+  it('answers undefined, not the ctx list, when the agent scope answers nothing', () => {
+    // The ctx object is not a key in the layer map, so asking it admits every
+    // global name (`[].every(...)` on an empty chain). Falling back to it would
+    // put back exactly what the pass is trying to hide, so "no answer for the
+    // agent" stays "no answer" and the caller decides.
     const fake = fakeAgent({ origin: undefined, registered: [], sentForAgent: undefined, sentElsewhere: ['read'] })
+    expect(sentSurface(fake.agent)).toBeUndefined()
+    expect(fake.asked).toEqual([fake.agent])
+  })
+
+  it('never asks the ctx scope when the agent scope answers', () => {
+    const fake = fakeAgent({
+      origin: undefined,
+      registered: [],
+      sentForAgent: ['read'],
+      sentElsewhere: ['read', 'bash', 'browser_navigate'],
+    })
     expect([...(sentSurface(fake.agent) ?? [])]).toEqual(['read'])
-    expect(fake.asked).toEqual([fake.agent, fake.ctx])
+    expect(fake.asked).toEqual([fake.agent])
   })
 
   it('does not count a restriction the agent scope never applied', () => {
