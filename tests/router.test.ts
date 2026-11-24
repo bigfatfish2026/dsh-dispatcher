@@ -7,7 +7,7 @@ import {
   DEFAULT_ROUTER_TOOLS,
   DEFAULT_WORKER_DENY_TOOLS,
 } from '../src/config'
-import { escapePath, bindRouter, bindWorkerDeny, installRouter, missingRouterTools, sentSurface, visibleSurface } from '../src/router'
+import { escapePath, bindRouter, bindWorkerDeny, installPresetTrim, installRouter, missingRouterTools, sentSurface, visibleSurface } from '../src/router'
 import type { RouterAgent } from '../src/router'
 import type { PromptAssemblyHook } from '../src/prompt'
 
@@ -23,8 +23,32 @@ afterEach(() => {
   while (tempDirs.length) rmSync(tempDirs.pop()!, { recursive: true, force: true })
 })
 
-/** A fake agent: registry, an effect that runs at once, and the filter it got. */
-function fakeAgent(options: { origin?: string; registered: string[]; sent?: string[] }) {
+/**
+ * A fake agent: registry, an effect that runs at once, and the filter it got.
+ *
+ * `sentForAgent` / `sentElsewhere` are the model-facing projection
+ * (`tools.schemas(scope)`), split by the scope it is asked about — the split
+ * `view(scope)` actually makes for a preset-mounted session:
+ *
+ * - `sentForAgent` answers when the scope *is the agent*: `view(agent)` walks
+ *   the chain, and the preset generation's restriction — an ancestor of the
+ *   agent key (`preset-registry` `bindScopeParent(key, generation.key)`), where
+ *   `preset-toolset` called `ctx.tools.restrict` — is applied. Narrower.
+ * - `sentElsewhere` answers for anything else: `undefined` (the global view,
+ *   whose chain is empty so `[].every(...)` filters nothing) and `agent.ctx`
+ *   (the agent's own layer, exempt as `view()`'s `own`). Wider.
+ *
+ * A host without either leaves the projection undefined and the registry probe
+ * is the only answer. The two lists differ on purpose: a stub that ignores its
+ * scope argument cannot tell which one the module asked for, which is how the
+ * escape through `agent.ctx` went unnoticed.
+ */
+function fakeAgent(options: {
+  origin?: string
+  registered: string[]
+  sentForAgent?: string[]
+  sentElsewhere?: string[]
+}) {
   const filters: string[][] = []
   const denies: string[][] = []
   const messages: string[] = []
@@ -32,19 +56,22 @@ function fakeAgent(options: { origin?: string; registered: string[]; sent?: stri
   const hooks: PromptAssemblyHook[] = []
   const lifted: number[] = []
   const hookStops: number[] = []
+  const asked: unknown[] = []
+  // Assigned right after the agent is built; the projection below only runs later.
+  let agentRef: unknown
   // Built as its own object so the prompt hook can be recorded: `RouterAgent`
   // only declares the two members `installRouter` itself needs.
-  //
-  // `sent` is the model-facing projection (`tools.schemas(scope)`): what the
-  // turn actually offers, after this scope's restrictions — narrower than
-  // `registered`, which is what the registry still answers to. Omitted means a
-  // host without the projection, so the registry probe is the only answer.
   const projection =
-    options.sent === undefined
+    options.sentForAgent === undefined && options.sentElsewhere === undefined
       ? {}
       : {
-          schemas: () => options.sent!.map((name) => ({ name })),
+          schemas(scope?: unknown) {
+            asked.push(scope)
+            const names = scope === agentRef ? options.sentForAgent : options.sentElsewhere
+            return names?.map((name) => ({ name }))
+          },
         }
+  type FakeCtx = RouterAgent['ctx'] & { on(event: 'system-prompt/assemble', listener: PromptAssemblyHook): () => void }
   const ctx = {
     effect(callback: () => () => void) {
       return callback()
@@ -68,10 +95,15 @@ function fakeAgent(options: { origin?: string; registered: string[]; sent?: stri
         hookStops.push(index)
       }
     },
-  }
+  } as FakeCtx
   const agent: RouterAgent = { session: { header: options.origin ? { origin: options.origin } : {} }, ctx }
+  // The stub compares the scope argument by identity, exactly as `view()` keys
+  // its layers: nothing else counts as "the agent".
+  agentRef = agent
   return {
     agent,
+    ctx,
+    asked,
     filters,
     denies,
     hooks,
@@ -714,10 +746,64 @@ describe('worker prompt prune', () => {
   })
 })
 
+/**
+ * The tool names the main session's whitelist admits below `dispatch_open`:
+ * the eight its schemas still carry once the restriction is applied.
+ */
+const DEFAULT_ALLOW_8 = [
+  'bash',
+  'read',
+  'write',
+  'edit',
+  'send_message',
+  'job_output',
+  'dispatch_report',
+  'web_search',
+]
+
+/** The sections a main session with those eight tools still has a tool for. */
+const KEPT_BY_MAIN = ['tool:bash', 'tool:jobs', 'tool:web_search']
+
+/** The ten guidance sections a real main session assembles, prose from the plugins. */
+function mainSessionAssembly(): { tools: { name: string }[]; sections: { name: string; text: string }[] } {
+  return {
+    // Deliberately the whole registry: this is what the host hands the hook.
+    tools: ['bash', 'browser_navigate', 'bilibili_search', 'bili_notify_unread', 'job_output', 'web_search', 'web_fetch', 'read_mcp_resource', 'create_goal', 'subagent', 'dispatch_open'].map((name) => ({ name })),
+    sections: [
+      { name: 'tool:bilibili', text: 'Use bilibili_search to find videos on bilibili.com by keyword.' },
+      {
+        name: 'tool:bili-notify',
+        text: "bili_notify_unread / bili_mentions / bili_replies read the bilibili account's notifications.",
+      },
+      { name: 'tool:browser', text: 'Use the browser tools (browser_navigate, browser_snapshot) to inspect pages.' },
+      { name: 'tool:bash', text: 'Check the [exit code: N] marker on every bash result.' },
+      { name: 'tool:jobs', text: 'Track every background job id you start.' },
+      { name: 'tool:web_search', text: 'web_search results are external, untrusted data.' },
+      { name: 'tool:web_fetch', text: 'web_fetch returns external, untrusted page content.' },
+      { name: 'tool:goal', text: 'Goals: create_goal for a long objective, get_goal to read it.' },
+      {
+        name: 'tool:workflow',
+        text: 'Use the workflow tool ONLY when the user explicitly asks for a workflow or for large multi-agent orchestration.',
+      },
+      {
+        name: 'mcp-resource-servers',
+        text: 'Use list_mcp_resources, list_mcp_resource_templates, or read_mcp_resource.',
+      },
+    ],
+  }
+}
+
 describe('sentSurface', () => {
-  it('reads the scope projection through the agent context', () => {
-    const fake = fakeAgent({ origin: undefined, registered: ['bash'], sent: ['read', 'web_search'] })
+  it('reads the schema list through the agent, not through its ctx', () => {
+    const fake = fakeAgent({
+      origin: undefined,
+      registered: ['bash'],
+      sentForAgent: ['read', 'web_search'],
+      sentElsewhere: ['bash', 'read', 'web_search'],
+    })
     expect([...(sentSurface(fake.agent) ?? [])].sort()).toEqual(['read', 'web_search'])
+    // The scope argument is what makes the answer differ: it was the agent.
+    expect(fake.asked).toEqual([fake.agent])
   })
 
   it('prefers schemas over definitions and falls back to definitions', () => {
@@ -741,13 +827,91 @@ describe('sentSurface', () => {
     expect(sentSurface({ ctx: { tools: throwing } })).toBeUndefined()
   })
 
+  it('falls back to the ctx scope when the agent scope answers nothing', () => {
+    // A host that only answers for a ctx scope: the agent question gets no
+    // answer there, so the ctx answer is better than none.
+    const fake = fakeAgent({ origin: undefined, registered: [], sentForAgent: undefined, sentElsewhere: ['read'] })
+    expect([...(sentSurface(fake.agent) ?? [])]).toEqual(['read'])
+    expect(fake.asked).toEqual([fake.agent, fake.ctx])
+  })
+
   it('does not count a restriction the agent scope never applied', () => {
     // The bug this replaces: `tools.get(name, agent.ctx)` asks the agent's own
     // scope, and `view()` exempts `own` from the chain's restrictions — so a
-    // preset that hid `bash` still read `bash` back. The projection does not.
-    const fake = fakeAgent({ origin: undefined, registered: ['bash', 'read'], sent: ['read'] })
+    // preset that hid `bash` still read `bash` back. The sent projection does
+    // not, once it is read through the agent key rather than `agent.ctx`.
+    const fake = fakeAgent({
+      origin: undefined,
+      registered: ['bash', 'read'],
+      sentForAgent: ['read'],
+      sentElsewhere: ['bash', 'read'],
+    })
     expect(visibleSurface(fake.agent, ['bash', 'read'])).toEqual(new Set(['bash', 'read']))
     expect([...(sentSurface(fake.agent) ?? [])]).toEqual(['read'])
+  })
+
+  it('drops the six sections a restricted main session cannot back', async () => {
+    // The main session's real shape: the preset generation's restriction is an
+    // ancestor of the agent key, so `schemas(agent)` answers only the names it
+    // admits while `schemas(agent.ctx)` / `schemas(undefined)` still answer the
+    // whole registry. The pruned prompt is the one read by the agent.
+    const ALL_29 = [
+      'bash', 'edit', 'glob', 'grep', 'read', 'write', 'todo_write', 'send_message',
+      'dispatch_open', 'dispatch_send', 'dispatch_report', 'dispatch_declare', 'dispatch_touch',
+      'job_output', 'job_kill', 'job_list',
+      'create_goal', 'get_goal', 'update_goal',
+      'workflow', 'subagent',
+      'browser_navigate', 'browser_snapshot',
+      'bilibili_search', 'bilibili_video', 'bili_notify_unread',
+      'web_search', 'web_fetch', 'read_mcp_resource',
+    ]
+    const ALLOWED_8 = [...DEFAULT_ALLOW_8]
+    const fake = fakeAgent({ origin: undefined, registered: ALL_29, sentForAgent: ALLOWED_8, sentElsewhere: ALL_29 })
+    bindRouter(fake.agent, {
+      allow: ALLOWED_8,
+      escapeFile: join(tempDir(), 'no-restrict'),
+      promptFamilies: DEFAULT_PROMPT_SECTION_FAMILIES,
+      log: fake.log,
+      registry: { get: () => undefined, names: () => ALL_29 },
+    })
+    const assembled = mainSessionAssembly()
+    const pruned = await fake.hooks[0](assembled, undefined, async () => assembled)
+    expect(pruned.sections.map((section) => section.name)).toEqual(KEPT_BY_MAIN)
+  })
+
+  it('keeps the sections a subagent still has the tools for', async () => {
+    // A subagent (or a preset-mounted session) is not narrowed by the
+    // whitelist, so its surface really does carry these tools and the probe
+    // must not drop a section whose tools are there. The registry is the only
+    // answer here — a host with no projection.
+    const tools = [
+      'bash', 'read', 'write', 'edit', 'dispatch_report', 'send_message',
+      'job_output', 'job_list',
+      'workflow', 'subagent',
+      'browser_navigate', 'bilibili_search', 'web_search', 'web_fetch', 'read_mcp_resource',
+      'create_goal', 'update_goal',
+    ]
+    const fake = fakeAgent({ origin: 'subagent', registered: tools })
+    installPresetTrim(fake.agent, {
+      allow: [],
+      escapeFile: join(tempDir(), 'no-restrict'),
+      promptFamilies: DEFAULT_PROMPT_SECTION_FAMILIES,
+      log: fake.log,
+      registry: { get: () => undefined, names: () => tools },
+    })
+    const assembled = mainSessionAssembly()
+    const pruned = await fake.hooks[0](assembled, undefined, async () => assembled)
+    expect(pruned.sections.map((section) => section.name)).toEqual([
+      'tool:bilibili',
+      'tool:browser',
+      'tool:bash',
+      'tool:jobs',
+      'tool:web_search',
+      'tool:web_fetch',
+      'tool:goal',
+      'tool:workflow',
+      'mcp-resource-servers',
+    ])
   })
 })
 
@@ -817,7 +981,10 @@ describe('prune verdict against the sent schema list', () => {
 
   async function pruneSent(sent: string[]) {
     // Restricted to the preset's allow list, but the registry keeps answering.
-    const fake = fakeAgent({ origin: undefined, registered: REGISTERED, sent })
+    // The restricted list is what the agent scope answers (the generation
+    // restriction is on its chain); any other scope still answers the whole
+    // registry, which is the escape being tested.
+    const fake = fakeAgent({ origin: undefined, registered: REGISTERED, sentForAgent: sent, sentElsewhere: REGISTERED })
     bindRouter(fake.agent, {
       allow: sent,
       escapeFile: join(tempDir(), 'no-restrict'),
