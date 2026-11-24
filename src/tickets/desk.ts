@@ -2075,10 +2075,28 @@ export class TicketDesk {
    */
   private async degradeProbe(ticket: TicketSnapshot, now: Date): Promise<boolean> {
     const timeoutMs = this.probeTimeoutMs()
+    // 起点只认 `probeStartedAt`（`planning` 那条事件的时刻）。`statusSince` 不行——
+    // 它只随 status 变，探路轮里票被收走一次（running→waiting）起点就被推后一次；
+    // `epochStartedAt` 也不行，它按 spawn 数，复探不刷新。老票没有这一栏，退回
+    // `epochStartedAt ?? statusSince`，行为与改动前一致。
     // 毫秒精确：`minutesSince` 把差取整到分钟，92 秒就被四舍五入成 2 分钟判超时。
     // 这里只比毫秒差；时间解析不出来时 NaN 的比较一律 false，宁可晚降级不误降。
-    const sinceMs = now.getTime() - Date.parse(ticket.epochStartedAt ?? ticket.statusSince)
+    const probeStarted = ticket.probeStartedAt ?? ticket.epochStartedAt ?? ticket.statusSince
+    const sinceMs = now.getTime() - Date.parse(probeStarted)
     if (!(sinceMs >= timeoutMs)) return false
+    // 下面这道闸只防「声明已经到手、降级还是照写」这一种误判，**它救不了那 337 张**：
+    // 11-14 到 11-24 带声明的降级票，declare 全部落在 timer 之后，闸对它们无效（那批
+    // 是探路轮本身跑满窗口，根子在阈值与「探路轮一直在干」）。它救的是声明与 timer
+    // 撞在同一拍的那一小撮，尤其 `queued`：带声明却不在 `planning`，拦不住就是一句
+    // 「声明一直没等到」砸在已经交过声明的人头上。
+    //
+    // 比的是**本代际**：尺子是 `probeStartedAt`，不是 `declaredAt`。后者在 reducer 里
+    // 是 `previous.declaredAt ?? event.at`、永不刷新（排队的先来后到靠它），拿它判
+    // 「交过声明没有」会让复探的票带着上一轮的声明永远不判超时。
+    if (ticket.phase !== 'planning' && ticket.phase !== 'queued') return false
+    if (ticket.declaredAt !== undefined && Date.parse(ticket.declaredAt) >= Date.parse(probeStarted)) {
+      return false
+    }
     const probe = this.deps.probe
     // 窗口没被预期会话领走（身份对不上 / agent/created 压根没来）也算失败：
     // 先让登记那边打日志收账，再照旧走降级，别静默放行带写工具的探路轮。
@@ -2153,6 +2171,11 @@ export class TicketDesk {
       // `idled`，票变成 status=waiting + phase=planning；巡检的探路降级按
       // phase 认票，这张票会永久卡住、再没人管。
       if (current.phase === 'planning') continue
+      // planned 同理：声明已经交上、只是这一拍没派出去（派活失败退回来的重试节流，
+      // 或者排队刚被放行又撞上节流）。它既不是「探路跑完」也不是「这一轮收工」，
+      // 落 idled 会把 statusSince 刷成当下、票面变 waiting——下一条 idle 或下一拍
+      // 巡检再重试时，票面上的「什么时候开始等」已经跟事实对不上了。
+      if (current.phase === 'planned') continue
       this.commit({
         kind: 'idled',
         id: ticket.id,

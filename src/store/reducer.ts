@@ -369,6 +369,9 @@ function applyKinded(state: Map<string, TicketSnapshot>, event: KindedTicketEven
         updatedAt: event.at,
         phase: 'planning',
         degraded: false,
+        // 这一代际的探路起点：超时判定只认它，`statusSince` 会被 idle / 投递刷掉。
+        // 复探会再写一条 planning，这里跟着更新，上一轮的声明就不算数了。
+        probeStartedAt: event.at,
         // 新一轮探路一开始，上一轮的判定和排队就作废了。
         waitOn: undefined,
         weakWith: undefined,

@@ -229,6 +229,15 @@ export interface TicketSnapshot {
    */
   declaredAt?: string
   /**
+   * 这一轮探路是什么时候开的（`planning` 事件的 `at`）。
+   *
+   * 探路超时判定拿它当起点，不拿 `statusSince`：`statusSince` 会被 idle / 投递
+   * 反复刷，越刷越「年轻」，超时永远不到点。`declaredAt` 也不行——它只认第一次
+   * 声明、复探时不刷新，拿它判「这一代际交过声明没有」会把复探的票永久冻住。
+   * 老票与快路径没有这一栏，退回 `statusSince`。
+   */
+  probeStartedAt?: string
+  /**
    * 冲突排队：这张票在 `blocked` 时撞的是谁、撞了什么（`conflict-checked` 折
    * 进来）。放行或重新声明时清空。老票、快路径的票没有这一栏。
    */
@@ -297,6 +306,7 @@ export type LegacyTicketSnapshot = Omit<
   | 'intent'
   | 'plan'
   | 'phase'
+  | 'probeStartedAt'
   | 'waitOn'
   | 'weakWith'
   | 'degraded'

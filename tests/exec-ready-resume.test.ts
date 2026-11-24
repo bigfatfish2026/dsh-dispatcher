@@ -15,7 +15,8 @@ import { EXEC_RETRY_WINDOW_MS, execReady } from '../src/tickets/admission'
 import type { TicketSnapshot } from '../src/store'
 import { flush, INTENT, TEST_PRESETS, fakePresets, makeDesk } from './helpers/desk-harness'
 
-const MANUAL = { config: { defaultPreset: 't1', sweepMs: 0 } }
+// 探路超时写死 2 分钟：这条用例按 2 分钟推进，不该跟着 defaults 的调参漂。
+const MANUAL = { config: { defaultPreset: 't1', sweepMs: 0, probeTimeoutMinutes: 2 } }
 
 function ticketOf(over: Partial<TicketSnapshot>): TicketSnapshot {
   return {

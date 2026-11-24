@@ -426,7 +426,8 @@ describe('接线：一律探路与 agent/created', () => {
 describe('探路超时降级', () => {
   it('planning 满 2 分钟：标 degraded、转 planned、拆窗口，status 一动不动', async () => {
     const probe = fakeProbe()
-    const h = makeDesk({ config: { defaultPreset: 't1', sweepMs: 0 }, probe })
+    // 两条超时用例都按 2 分钟推进，这里钉死，别跟着 defaults 的调参漂。
+    const h = makeDesk({ config: { defaultPreset: 't1', sweepMs: 0, probeTimeoutMinutes: 2 }, probe })
     const { id } = await h.desk.open({ ...INTENT }, h.main)
 
     expect(h.backend.kinds()).toEqual(['published', 'planning', 'spawned'])
@@ -467,7 +468,7 @@ describe('探路超时降级', () => {
   it('窗口一直没被预期会话领走：降级照走、固定日志出现，没人拿到只读钳', async () => {
     const warnings: string[] = []
     const windows = new ProbeWindows({ warn: (message) => warnings.push(message) })
-    const h = makeDesk({ config: { defaultPreset: 't1', sweepMs: 0 }, probe: windows })
+    const h = makeDesk({ config: { defaultPreset: 't1', sweepMs: 0, probeTimeoutMinutes: 2 }, probe: windows })
     const { id } = await h.desk.open({ ...INTENT }, h.main)
     expect(windows.size).toBe(0)
 

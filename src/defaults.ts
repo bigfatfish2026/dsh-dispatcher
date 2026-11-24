@@ -27,8 +27,14 @@ export const WAITING_MINUTES = 12
 export const BLOCKED_MINUTES = 60
 export const RUNNING_REMINDER_MINUTES = 0
 
-/** 探路窗口：planning 停留超过这么多分钟就降级。 */
-export const PROBE_TIMEOUT_MINUTES = 2
+/**
+ * 探路窗口：planning 停留超过这么多分钟就降级。
+ *
+ * 取值依据 历史票实测（11-14 到 11-24 共 315 张降级票，planning → degraded 的间隔）：
+ * 中位 125.5 秒、p90 129.4 秒，探路轮工具调用中位 27 次。2 分钟时 315/315 全被判超时，
+ * 其中 297 张集中在 120-130 秒——都是刚过线那一下；3 分钟只剩 2 张，4-5 分钟不再多收。
+ */
+export const PROBE_TIMEOUT_MINUTES = 3
 /**
  * 排队长短等的分界：超过这么多分钟就放掉原 worker，放行时新起一只。
  *

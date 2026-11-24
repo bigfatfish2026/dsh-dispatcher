@@ -180,3 +180,154 @@ describe('探路超时当拍推进', () => {
     expect(ticket.phase).toBe('running')
   })
 })
+
+/**
+ * 探路降级的三道边界：交过声明的 `queued` 不误判、`planned` 不落 idled、
+ * 没交声明的照旧到点降级；外加「本代际」这条——复探的票不许被上一轮的声明冻住。
+ *
+ * 来由：11-14 到 11-24 共 337 张带声明的降级票，declare 全部落在 timer 之后，
+ * 真正能救的是声明与 timer 撞在同一拍的那一小撮。所以这里的闸只防「声明已到手、
+ * 降级还是照写」，不是「交过声明就永不降级」——最后一条用例专门钉住这点。
+ */
+describe('探路降级只认没有声明的票', () => {
+  it('已交声明的票过阈值也不降级，照旧等放行', async () => {
+    const h = desk()
+    // 挡路的票先声明、收工、跑起执行轮，占住 a.ts。
+    const blocker = await h.desk.open({ goal: '占住 a.ts', brief: '占住 a.ts' }, h.main)
+    const blockerWorker = h.log.get(blocker.id)!.workerId!
+    await h.desk.declare(
+      blockerWorker,
+      { summary: '改 a.ts', files: [{ path: 'a.ts' }] },
+      { writes: ['file:a.ts'], reversibility: 'auto' },
+    )
+    await idle(h, blockerWorker)
+    h.agents.markAlive(h.log.get(blocker.id)!.workerId!)
+
+    // 后到的这张也交了声明，却被判强冲突排进队里：phase=queued 而不是 planned，
+    // 「phase !== planning」挡不住它，能挡住超时的只有 `declaredAt` 那一半。
+    const { id } = await h.desk.open({ goal: '改 a.ts', brief: '改 a.ts' }, h.main)
+    const mine = h.log.get(id)!.workerId!
+    await h.desk.declare(
+      mine,
+      { summary: '改 a.ts', files: [{ path: 'a.ts' }] },
+      { writes: ['file:a.ts'], reversibility: 'auto' },
+    )
+    await idle(h, mine)
+    expect(h.log.get(id)!.phase).toBe('queued')
+    expect(h.log.get(id)!.declaredAt).toBeDefined()
+
+    // 拖过阈值：声明在手就不许降级，票该留在队里等放行。
+    h.clock.advance(TIMEOUT_MS)
+    await h.desk.maintain()
+
+    const ticket = h.log.get(id)!
+    expect(ticket.degraded).toBe(false)
+    expect(ticket.phase).toBe('queued')
+    expect(ticket.waitOn).toHaveLength(1)
+    expect(h.backend.kinds().filter((kind) => kind === 'declared')).toHaveLength(2)
+  })
+
+  it('声明已交、派活失败（重试节流挡着）时 idle 不落 idled，status 不被刷成 waiting', async () => {
+    const h = desk()
+    const { id } = await h.desk.open({ ...INTENT }, h.main)
+    await h.desk.declare(
+      'worker-1',
+      { summary: '改 desk', files: [{ path: 'src/tickets/desk.ts' }] },
+      { writes: ['file:src/tickets/desk.ts'], reads: [], reversibility: 'auto' },
+    )
+    // 探路那只已经没了：这一轮只能新起一只，而新起的第一只失败。
+    h.agents.markGone('worker-1')
+    h.subagents.failNext(new Error('subagents 服务不可用'))
+    await idle(h, 'worker-1')
+    expect(h.log.get(id)!.phase).toBe('planned')
+    const before = h.log.get(id)!.statusSince
+
+    // 节流窗口内再 idle 一次：admit 判 `retry-wait` 不派，票面也不该被落成 waiting。
+    await idle(h, 'worker-1')
+    const ticket = h.log.get(id)!
+    expect(ticket.phase).toBe('planned')
+    expect(ticket.status).toBe('running')
+    expect(ticket.statusSince).toBe(before)
+    expect(h.backend.kinds().filter((kind) => kind === 'idled')).toHaveLength(0)
+  })
+
+  it('真没交声明的票照旧到点降级（守卫没把关错关掉）', async () => {
+    const h = desk()
+    const { id } = await h.desk.open({ ...INTENT }, h.main)
+    // 只 idle、不 declare：探路轮说完了，但票上一条声明都没有。
+    await idle(h, 'worker-1')
+    expect(h.log.get(id)!.phase).toBe('planning')
+    expect(h.log.get(id)!.declaredAt).toBeUndefined()
+
+    h.clock.advance(TIMEOUT_MS)
+    await h.desk.maintain()
+
+    const ticket = h.log.get(id)!
+    expect(ticket.degraded).toBe(true)
+    expect(h.subagents.spawned).toHaveLength(2)
+    expect(lastPrompt(h)).toContain('探路超时')
+  })
+
+  it('复探：上一轮的声明不算数，新一轮照样到点降级', async () => {
+    const h = desk()
+    const { id } = await h.desk.open({ ...INTENT }, h.main)
+    await h.desk.declare(
+      'worker-1',
+      { summary: '改 desk', files: [{ path: 'src/tickets/desk.ts' }] },
+      { writes: ['file:src/tickets/desk.ts'], reversibility: 'auto' },
+    )
+    await idle(h, 'worker-1')
+    const first = h.log.get(id)!
+    expect(first.declaredAt).toBeDefined()
+    const declaredAt = first.declaredAt
+
+    // 复探：再落一条 planning（`publish.ts` 的探路入口）。declaredAt 按设计不刷新
+    // （排队先来后到靠它），计时得跟着 probeStartedAt 走，否则这张票永远判不到超时。
+    h.clock.advance(10_000)
+    h.log.commit({
+      kind: 'planning',
+      id,
+      at: h.clock.now().toISOString(),
+      cause: 'tool',
+    })
+    const reprobed = h.log.get(id)!
+    expect(reprobed.phase).toBe('planning')
+    expect(reprobed.declaredAt).toBe(declaredAt)
+    expect(reprobed.probeStartedAt).toBe(h.clock.now().toISOString())
+
+    h.clock.advance(TIMEOUT_MS)
+    await h.desk.maintain()
+
+    const ticket = h.log.get(id)!
+    expect(ticket.degraded).toBe(true)
+    expect(lastPrompt(h)).toContain('探路超时')
+  })
+
+  it('计时不认 statusSince：探路轮里 statusSince 被推过，超时照样从探路开始那刻算', async () => {
+    const h = desk()
+    const { id } = await h.desk.open({ ...INTENT }, h.main)
+    expect(h.log.get(id)!.probeStartedAt).toBeDefined()
+
+    // 探路中途那只探路子会话被回收：status 从 running 落成 waiting，statusSince
+    // 跟着推到当下（reducer 的 advance 只在状态真变时推）。phase 还是 planning。
+    h.clock.advance(100_000)
+    h.log.commit({
+      kind: 'ended',
+      id,
+      at: h.clock.now().toISOString(),
+      cause: 'lifecycle',
+      workerId: 'worker-1',
+      stopReason: 'worker-gone',
+      epochReports: 0,
+    })
+    const parked = h.log.get(id)!
+    expect(parked.phase).toBe('planning')
+    expect(parked.statusSince).toBe(h.clock.now().toISOString())
+    expect(parked.probeStartedAt).not.toBe(parked.statusSince)
+
+    // 离探路开始只差 20 秒就到点：拿 statusSince 当起点这一拍不会降级。
+    h.clock.advance(20_000)
+    await h.desk.maintain()
+    expect(h.log.get(id)!.degraded).toBe(true)
+  })
+})
