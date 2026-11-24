@@ -11,9 +11,14 @@
  * 只会拿到 undefined。
  */
 
-/** `agentPresets` 服务里这条判定要用的最小形状。 */
+/**
+ * `agentPresets` 服务里要用到的最小形状：`composedPreset` 判「这条会话挂没挂档」，
+ * `list` / `defaultId` 给档位目录兜底（目录主路是扫 loader entry，注册表只在扫空时用）。
+ */
 export interface PresetRegistryLike {
   composedPreset?: (agentCtx: unknown) => string | undefined
+  list?: () => Promise<readonly { id?: string; name?: string; description?: string }[]>
+  defaultId?: string
 }
 
 /** cordis Context 的最小取服务形状；老宿主 / 测试替身可能没有 get。 */

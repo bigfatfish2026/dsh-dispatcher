@@ -26,6 +26,8 @@ import type { SweepDriver, SweepEventsService, SweepScheduleService } from '../t
 import { realClock } from '../tickets/clock'
 import { createPresetCatalog } from '../tickets/preset-catalog'
 import type { PresetLoaderLike } from '../tickets/preset-catalog'
+import { presetRegistryOf } from '../preset-face'
+import type { PresetRegistryLike } from '../preset-face'
 import { presetPromptSuffix } from '../tickets/worker-prompt'
 import type { SubagentSeam } from '../tickets/workers'
 import type { WorkerTicketTools } from '../tickets/worker-tools'
@@ -42,18 +44,6 @@ interface AgentLike {
 interface AgentsService {
   list(): AgentLike[]
   get?: (id: string) => AgentLike | undefined
-}
-
-interface PresetRow {
-  id?: string
-  name?: string
-  description?: string
-}
-
-interface PresetRegistry {
-  list?: () => Promise<PresetRow[]>
-  defaultId?: string
-  composedPreset?: (ctx: unknown) => string | undefined
 }
 
 export interface DeskInstallerDeps {
@@ -118,7 +108,10 @@ export function installDesk(ctx: Context, config: Config, deps: DeskInstallerDep
   // ── 服务探针 ────────────────────────────────────────────────────
   const agentsOf = (): AgentsService | undefined => deps.service<AgentsService>(ctx, 'agents')
   const llmOf = () => deps.service<LlmService>(ctx, 'llm')
-  const registryOf = () => deps.service<PresetRegistry>(ctx, 'agentPresets')
+  // 只认 `ctx.get`（见 `presetRegistryOf`）：没注入 `agentPresets` 的宿主上属性兜底会抛
+  // `cannot get property "agentPresets" without inject`，开票直接炸。
+  const registryOf = (): PresetRegistryLike | undefined =>
+    presetRegistryOf(ctx as unknown as { get?: (name: string) => unknown })
   // loader 是宿主自己的服务：档位声明和叠好的 patch 都在它的 entry 树上。
   const loaderOf = () => deps.service<PresetLoaderLike>(ctx, 'loader')
 

@@ -21,6 +21,7 @@
  */
 import type { PresetInfo } from './publish'
 import type { PresetTools } from './preset-guard'
+import type { PresetRegistryLike } from '../preset-face'
 
 /** 声明档位的插件包名。loader entry 的 name 是模块说明符，可能带 scope 前缀。 */
 const PRESET_PLUGIN = 'dsh-agent-preset'
@@ -381,12 +382,6 @@ export interface PresetCriteriaSnapshot {
   rules: Partial<Record<string, string>>
   /** 整段判据（多档拼一起）的说明位；当前留空，回放侧按 rules 取。 */
   instructions: string
-}
-
-/** 目录要用到的注册表部分：只服务 list() 兜底与 defaultId()。 */
-export interface PresetRegistryLike {
-  list?: () => Promise<readonly { id?: string; name?: string; description?: string }[]>
-  defaultId?: string
 }
 
 export interface PresetCatalogDeps {

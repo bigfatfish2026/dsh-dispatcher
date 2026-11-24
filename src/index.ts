@@ -20,6 +20,8 @@ import { installRestrict } from './installers/restrict'
 import { installPromptGuard } from './installers/prompt'
 import { createMainSessionFilter } from './tickets/main-session'
 import type { QqbotPrefsLike } from './tickets/main-session'
+import { presetRegistryOf } from './preset-face'
+import type { PresetRegistryLike } from './preset-face'
 
 export const name = 'dsh-dispatcher'
 export const inject = ['tools', 'agents']
@@ -152,6 +154,19 @@ export function apply(ctx: Context, config: ConfigShape): void {
     prefs: () => probed<QqbotPrefsLike>(ctx, 'qqbot/prefs'),
     debug,
   })
+
+  /**
+   * 档位注册表（`agentPresets`）的取法：没注入这个服务的 ctx 一律当「没装档」。
+   *
+   * 不走 `service()`：它的属性兜底 `/ctx[name]` 在没 inject 该服务时会抛
+   * `cannot get property "agentPresets" without inject`；入口的 `inject` 只有
+   * `['tools', 'agents']`，headless 这类没装 `dsh-agent-preset-registry` 的
+   * profile 上每条 `dispatch_open` 都炸成这一句（实测 `dsh --profile headless`
+   * 开票直接报错）。`presetRegistryOf` 只认 `ctx.get`，取不到就是 undefined，
+   * 正好是「没挂档」要的语义，也跟 `routerPreset` 那边的取法同一套。
+   */
+  const presetsOf = (): PresetRegistryLike | undefined =>
+    presetRegistryOf(ctx as unknown as { get?: (name: string) => unknown })
 
   const { log, serialize } = installStore(ctx, config, {
     warn,
