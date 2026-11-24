@@ -34,6 +34,25 @@ describe('buildPrompt：三套任务书', () => {
     expect(prompt).toContain(GOAL)
   })
 
+  it('探路轮的尾巴不再说「只有 dispatch_report 这一个票工具」，明说要先 declare', () => {
+    const prompt = buildPrompt({ ...base, epoch: 1, round: 'probe' })
+
+    // 上一版尾巴照抄执行轮那句，跟探路段「用 dispatch_declare 交两样东西」打架：
+    // 探路手上真有 declare，说成「只有 report」会把子会话劝住不交声明。
+    expect(prompt).not.toContain('只有 dispatch_report 这一个票工具')
+    expect(prompt).toContain('先 dispatch_declare 交 plan 和 intent，再用 dispatch_report 交结论文本')
+    // 交活仍然只走 report，状态仍然归主会话。
+    expect(prompt).toContain('交活只走 dispatch_report')
+    expect(prompt).toContain('别自己标完成、别自己挂起')
+  })
+
+  it('探路轮点明查证够列计划就 declare，别一直读下去', () => {
+    const prompt = buildPrompt({ ...base, epoch: 1, round: 'probe' })
+
+    expect(prompt).toContain('查证够列出计划就停')
+    expect(prompt).toContain('深挖留到下一轮')
+  })
+
   it('探路轮没有一句让子会话去改文件的话', () => {
     const prompt = buildPrompt({ ...base, epoch: 1, round: 'probe' })
 
@@ -70,6 +89,8 @@ describe('buildPrompt：三套任务书', () => {
     expect(prompt).toContain('dir:src/tickets')
     // 原任务的规矩照旧，不能为了换轮次丢话。
     expect(prompt).toContain('交活只走 dispatch_report')
+    // 执行轮的票工具那句原样留着：执行轮不再交声明，说「只有 report」才准。
+    expect(prompt).toContain('票的状态只有主会话能改：你手上只有 dispatch_report 这一个票工具，别自己标完成、别自己挂起。')
     expect(prompt).toContain('只动声明里写过的资源，声明之外的东西一律别碰。')
     // 收尾自报在最后一句：执行轮干完要报实际碰过的文件，关票时对账。
     expect(prompt.trimEnd().endsWith('干完顺手用 dispatch_touch 报一下你实际碰过哪些文件。')).toBe(true)
@@ -160,6 +181,8 @@ describe('派活接线：任务书按轮次真的换了', () => {
     expect(text).toContain(INTENT.goal)
     // 探路轮不许有一句让它动手的话。
     expect(text).not.toMatch(/动手改|开始改|直接改/)
+    // 真派出去那段尾巴跟 buildPrompt 同源：说「只有 report」的旧句不该再出现。
+    expect(text).not.toContain('只有 dispatch_report 这一个票工具')
   })
 
   it('放行后的执行轮带着探路声明，末尾画了边界', async () => {

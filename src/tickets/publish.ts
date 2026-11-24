@@ -304,6 +304,7 @@ export interface PromptInput {
  * 这段是 worker 全部的「票」知识，所以三件事各写一句、一句不许含糊：
  * 交活只走 `dispatch_report`；票的状态不归 worker 管；卡住 = 说清卡点然后停，
  * 等主会话 `dispatch_send` 送话进来（子会话报告是单向的，问了没人当场答）。
+ * 「手上有哪些票工具」那句按轮次分叉：探路轮要先 declare，不能说成只有 dispatch_report。
  *
  * 按轮次分三套：探路轮讲清「只读、交声明」；执行轮开头先明确解钳（上一轮那句
  * 「用不了」已经失效），再念一行声明过的资源，末尾提醒别越界；降级轮先认一句
@@ -322,6 +323,8 @@ export function buildPrompt(input: PromptInput): string {
       input.dir
         ? `票的 dir：${input.dir}（declare 里的相对路径按它解析）`
         : '票上没有 dir：相对路径没有解析基准，一律写绝对路径。',
+      // 探路超时多半是查证没个止境：点明「够列计划就停」，深挖留给下一轮。
+      '查证够列出计划就停：证据能写清要改哪个文件、改什么就 declare，深挖留到下一轮。',
       '报完就直接交活，别试着改文件，也别硬等。',
     )
   } else if (round === 'degraded') {
@@ -341,9 +344,14 @@ export function buildPrompt(input: PromptInput): string {
   // 历史上 declare 与 touch 用两套基准（票的 dir / 宿主 cwd），相对路径两边写得
   // 不一样，关票对账就误报「动了没声明的资源」。一句话堵住这个来源。
   lines.push('路径一律写绝对路径：资源串里别写相对路径，写了也会按票的 dir 解析并回显。')
+  // 探路轮手上不止 dispatch_report（还有 declare），共用尾巴照抄「只有
+  // dispatch_report 这一个票工具」会跟前面那段自相矛盾，把探路那只劝住不 declare
+  // ——首轮探路超时近一半，这是其中一条。所以票工具那句按轮次分叉，其余照旧。
   lines.push(
     `交活只走 dispatch_report：把这一轮的结论写进票 ${input.ticketId}，交完就停。`,
-    '票的状态只有主会话能改：你手上只有 dispatch_report 这一个票工具，别自己标完成、别自己挂起。',
+    round === 'probe'
+      ? '票的状态只有主会话能改：这一轮先 dispatch_declare 交 plan 和 intent，再用 dispatch_report 交结论文本；别自己标完成、别自己挂起。'
+      : '票的状态只有主会话能改：你手上只有 dispatch_report 这一个票工具，别自己标完成、别自己挂起。',
     `卡住就停：在报告里说清卡在哪、缺什么，然后等人回话（主会话会用 dispatch_send 把话送到票 ${input.ticketId}）。`,
     '别在报告里提问式的等回音：报告是单向的，没人当场回答。',
   )
