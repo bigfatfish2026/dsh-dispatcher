@@ -862,7 +862,11 @@ export class TicketDesk {
       const resources =
         (intent.impact?.paths?.length ?? 0) +
         (intent.impact?.services?.length ?? 0) +
-        (intent.impact?.remotes?.length ?? 0)
+        (intent.impact?.remotes?.length ?? 0) +
+        // writes / reads 挂在 intent 顶层（impact 只有三栏），回执的 resources 也得把它们算进去，
+        // 否则声明了写入边界、回执却报 0 条。
+        (intent.writes?.length ?? 0) +
+        (intent.reads?.length ?? 0)
 
       const target = TicketHandle.forWorker(this.log, workerId, '声明').current()
 

@@ -196,6 +196,38 @@ describe('dispatch_declare', () => {
     })
   })
 
+  it('回执的 resources 计入 intent 顶层的 writes / reads：只写这两栏就是 2 条', async () => {
+    const file = probeTicket()
+    const { host, call } = mount(file)
+
+    const output = (await call(
+      'dispatch_declare',
+      { plan, intent: { writes: ['file:/tmp/a.ts'], reads: ['dir:/tmp'], reversibility: 'auto' } },
+      { agent: worker(host, 'worker-probe-1') },
+    )) as { id: string; files: number; resources: number }
+    expect(output).toMatchObject({ id: 't-probe', files: 2, resources: 2 })
+  })
+
+  it('回执的 resources 四栏合计：impact 三栏与 writes / reads 各算各的，不互相顶替', async () => {
+    const file = probeTicket()
+    const { host, call } = mount(file)
+
+    const output = (await call(
+      'dispatch_declare',
+      {
+        plan,
+        intent: {
+          writes: ['file:/tmp/a.ts', 'file:/tmp/b.ts'],
+          reads: ['dir:/tmp'],
+          impact: { paths: ['/tmp/a.ts'], services: ['dsh-example'], remotes: ['origin'] },
+          reversibility: 'auto',
+        },
+      },
+      { agent: worker(host, 'worker-probe-1') },
+    )) as { id: string; files: number; resources: number }
+    expect(output).toMatchObject({ id: 't-probe', files: 2, resources: 6 })
+  })
+
   it('intent 只给 reads、dryRun 不带 detail、undo 不带 ref：可选项缺省不报错', async () => {
     const file = probeTicket()
     const { host, call } = mount(file)

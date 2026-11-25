@@ -24,6 +24,8 @@
 
 ### Fixed
 
+`dispatch_declare` 回执的 `resources` 少算：只合计了 `intent.impact` 的 paths / services / remotes 三栏，顶层 `intent.writes` / `intent.reads` 一条没算——子会话声明了写入边界，回执照样报 `resources: 0`，看起来像声明没落进去。现在四栏一起合计（writes / reads 取自 `intent` 顶层），`scanResources` 那道校验仍只做校验、不参与计数。沿用票上旧 intent 的场景仍按入参计数，口径待定。
+
 收工对账把已声明的只读路径误报成越界：`dispatch_touch` 只收一个扁平 `paths`，这一轮读过的文件也一起报上来，而关票时只拿 `touched` 减 `intent.writes`，于是只读调研票收工时整轮读过的源码都被记成「动了没声明的资源」（一张只读调研票一次报了 9 处）。`outOfScopePaths` 现在同时减掉 `intent.reads`，与 writes 共用同一套归一化和目录边界判定，只报「既不在 writes 也不在 reads 里」的路径；没声明 reads 的老票口径不变，真写了没声明过的文件仍然照报。
 
 提示段裁剪看不到真正发出去的工具：主会话工具面里没有 `bash` / `job_*` / `create_goal` / `workflow` / `browser_*` / `bilibili_*` / `mcp_*`，提示词里却一直留着这九段英文说明。两层一起修。①可见性判据从 `ctx.tools.get(name, agent.ctx)` 换成会话实际收到的 schema 投影：新增 `sentSurface(agent)`，走 `tools.schemas(agent.ctx)`（退 `definitions(agent.ctx)`，两者都没有才回落到原来的探针）。旧探针问的是会话自己的 scope，而 `dsh-tools` 的 `view()` 不对 `own` 层施加自己的 restriction，主会话 `restrict({allow:…})` 之后 `get("bash")` 照样返回，`tool:bash` 永远剪不掉；`schemas` 是 `definitions(...)` 的投影，只含 restriction 之后还在的名字，会话自己那层注册的也带在内，不比旧探针窄。②`pruneToolSections` 的剪裁词汇表只取 surface 与段 group，不再并入 allow 名单——旧实现里 `tool:web_search` 的正文提到 `web_fetch`、`tool:browser` 的正文提到 `read`，被段内名字反查按白名单救活。反查本身保留，只认这次真的发出去的名字。`pruneToolSections` 的 `allow` 参数随之删掉，调用方少传一个实参。
