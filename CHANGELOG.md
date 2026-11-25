@@ -6,7 +6,7 @@
 
 ### Added
 
-`dispatch_read` 新增参数 `maxChars`：每条报告的字符上限，默认 `4000`（不传时行为与以前逐字一致），传更大的值按值截，传 `0` 或负数表示不限——比 4000 字长的报告以前只能读回前 4000 字并在 `truncated` 里标着，现在加一个参数就能一次读全，不用绕去翻存储。行数仍由 `limit` 管（默认 20）。
+`dispatch_read` 新增参数 `maxChars`：每条报告的字符上限，默认**不裁**（不传就整段返回，按主人口径全文读入），传正数才按值截并在 `truncated` 里标着，传 `0` 或负数与不传同义。行数仍由 `limit` 管（默认 20）——几万字的长报告一行就回来，要收窄靠 `limit` 或显式给 `maxChars`。早先一版把默认定成每行 4000 字硬截、`maxChars: 0` 才放开，后来按主人口径改成默认不截、`maxChars` 作可选上限。
 
 提示段按「这段讲哪些工具」判，不再按段名拼。新增配置 `promptSectionFamilies`（段名 → 工具 glob 表，默认 11 行），`tool:bili-notify` 现在认得 `bili_mentions` / `bili_replies` / `bili_comment_reply`，`tool:jobs` 认得 `job_*`，`tool:workflow` 认得 `subagent`——这三段以前因为段名凑不出成员而永远剪不掉。表外的 `tool:<group>` 段照旧按前缀/后缀判，`mcp:<server>` 照旧按自己的命名空间判。
 

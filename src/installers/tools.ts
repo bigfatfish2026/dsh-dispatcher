@@ -32,13 +32,13 @@ const STATUSES = TICKET_STATUSES
 const RESOURCE_PREFIX = /^(?:file|dir|git|svc|port|dev):/i
 const PATH_PREFIX = /^(?:file|dir|git|dev):/i
 
-/** 一条报告正文默认最多给多少字：长报告按这个默认截，别把上下文一次塞满。 */
-const REPORT_TEXT_MAX = 4000
+/** `dispatch_read` 不传 `maxChars` 时的每行字数：0 = 不限，整段返回（行数仍由 `limit` 管）。 */
+const REPORT_TEXT_MAX = 0
 
 /**
  * `dispatch_read` 的 `maxChars` 折成每行的字数上限。
  *
- * 不给、给了非数、或 `Infinity`：走默认 4000（不传参数的行为一个字节不变）；
+ * 不给、给了非数、或 `Infinity`：不裁，返回 0（默认整段返回，按主人口径全文读入）；
  * 给正数：按给的数（向下取整，至少 1 字）；给 0 或负数：不限，返回 0。
  */
 function reportTextCap(raw: unknown): number {
@@ -223,7 +223,7 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
         includeRead: { type: 'boolean', description: 'Also return reports already read.' },
         maxChars: {
           type: 'number',
-          description: 'Max characters per report line (default 4000). Pass a larger value, or 0/negative for no limit.',
+          description: 'Optional per-report character cap. Omitted, non-numeric, or 0/negative means no limit (whole report).',
         },
       },
       output: {
@@ -332,8 +332,8 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
         })
         // 看过的票从巡检事实里摘掉：下一轮快照里它就不出现了。
         for (const ticket of page.tickets) sweepFacts.forget(ticket.id, ['report', 'no-report'])
-        // 一条报告可能很长：默认截到 4000 字，别把上下文一次塞满。传更大的
-        // maxChars 或 0/负数（不限）就能一次读全，不用换个出口去翻日志。
+        // 默认不裁：整段返回，行数由 limit 管。maxChars 只是可选上限，
+        // 传了正数才按它截（标 truncated），不传 / 0 / 负数都整段给。
         const cap = reportTextCap(args.maxChars)
         let returned = 0
         let markedRead = 0

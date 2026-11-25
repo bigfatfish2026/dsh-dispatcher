@@ -223,7 +223,7 @@ describe('dispatch_read', () => {
     expect(output.tickets[0]!.reports[0]).toMatchObject({ n: 1, text: '交付：三次提交、两次 tag', read: true })
   })
 
-  it('超长正文截到 4000 字并标 truncated', async () => {
+  it('不传 maxChars 就不裁：4001 字照样整段给，不带 truncated', async () => {
     const long = 'x'.repeat(4001)
     const file = logFile([
       { id: 't-long', at: T(0), goal: '长报告', status: 'open' },
@@ -234,13 +234,13 @@ describe('dispatch_read', () => {
 
     const output = (await call('dispatch_read', { id: 't-long' })) as ReportsOutput
     const [first, second] = output.tickets[0]!.reports
-    expect(Array.from(first!.text)).toHaveLength(4000)
-    expect(first!.truncated).toBe(true)
+    expect(first!.text).toBe(long)
+    expect(first!.truncated).toBeUndefined()
     // 没截的条目不许带 truncated: undefined——工具层不接受 undefined 字段。
     expect(second!.truncated).toBeUndefined()
   })
 
-  it('maxChars 放大就是全文：正文一个字不少，不带 truncated', async () => {
+  it('不传 maxChars 就整段返回，几万字一个字不少', async () => {
     const long = 'x'.repeat(9000)
     const file = logFile([
       { id: 't-long', at: T(0), goal: '长报告', status: 'open' },
@@ -248,42 +248,58 @@ describe('dispatch_read', () => {
     ])
     const { call } = mount(file)
 
-    const output = (await call('dispatch_read', { id: 't-long', maxChars: 10000 })) as ReportsOutput
+    const output = (await call('dispatch_read', { id: 't-long' })) as ReportsOutput
     const [report] = output.tickets[0]!.reports
     expect(report!.text).toBe(long)
     expect(report!.truncated).toBeUndefined()
   })
 
-  it('maxChars 传 0 或负数 = 不限，比默认 4000 还长的报告也整段回来', async () => {
-    const long = 'y'.repeat(12000)
-    for (const maxChars of [0, -1]) {
-      const file = logFile([
-        { id: 't-long', at: T(0), goal: '超长报告', status: 'open' },
-        { id: 't-long', at: T(1), report: { id: 'l-1', text: long } },
-      ])
-      const { call } = mount(file)
+  it('真报告 25980 字（票 t-mwbd4iss-00po 那一轮）：不传 maxChars 逐字相等', async () => {
+    // 正文取自 ~/.dsh/dispatcher/tickets.db 里 t-mwbd4iss-00po 的报告
+    // e-mwbd9dem-mtcg，String.length 25980。这里按同样的长度与首尾造一份等价长文，
+    // 不把三万字塞进仓库。
+    const LONG_HEAD = '票 t-mwbd4iss-00po 第一轮：dsh-ego 从原语到开票的八层，全部只读挖完。'
+    const LONG_TAIL = '\n卡点：无。'
+    const long = LONG_HEAD + 'y'.repeat(25980 - LONG_HEAD.length - LONG_TAIL.length) + LONG_TAIL
+    const file = logFile([
+      { id: 't-long', at: T(0), goal: '超长报告', status: 'open' },
+      { id: 't-long', at: T(1), report: { id: 'l-1', text: long } },
+    ])
+    const { call } = mount(file)
 
-      const output = (await call('dispatch_read', { id: 't-long', maxChars })) as ReportsOutput
-      const [report] = output.tickets[0]!.reports
-      expect(report!.text).toHaveLength(12000)
-      expect(report!.truncated).toBeUndefined()
-    }
+    const output = (await call('dispatch_read', { id: 't-long' })) as ReportsOutput
+    const [report] = output.tickets[0]!.reports
+    expect(report!.text.length).toBe(25980)
+    expect(report!.text).toBe(long)
+    expect(report!.truncated).toBeUndefined()
+
+    // 行数仍由 limit 管，跟 maxChars 无关：两条报告默认 limit 20 都回来。
+    const second = logFile([
+      { id: 't-long', at: T(0), goal: '超长报告', status: 'open' },
+      { id: 't-long', at: T(1), report: { id: 'l-1', text: long } },
+      { id: 't-long', at: T(2), report: { id: 'l-2', text: '第二条' } },
+    ])
+    const both = (await mount(second).call('dispatch_read', { id: 't-long' })) as ReportsOutput
+    expect(both.tickets[0]!.reports.map((one) => one.text)).toEqual([long, '第二条'])
   })
 
-  it('maxChars 给小值按字截、标 truncated；不传仍走默认 4000', async () => {
+  it('传 maxChars 才截：正数按字截并标 truncated，0 / 负数 / 不传都不裁', async () => {
+    const long = 'z'.repeat(5000)
     const logs = (): string =>
       logFile([
         { id: 't-long', at: T(0), goal: '长报告', status: 'open' },
-        { id: 't-long', at: T(1), report: { id: 'l-1', text: 'z'.repeat(5000) } },
+        { id: 't-long', at: T(1), report: { id: 'l-1', text: long } },
       ])
 
     const small = (await mount(logs()).call('dispatch_read', { id: 't-long', maxChars: 10 })) as ReportsOutput
     expect(small.tickets[0]!.reports[0]).toMatchObject({ text: 'z'.repeat(10), truncated: true })
 
-    // 同一张票另起一轮：不传 maxChars，默认还是 4000。
-    const fallback = (await mount(logs()).call('dispatch_read', { id: 't-long' })) as ReportsOutput
-    expect(fallback.tickets[0]!.reports[0]!.text).toHaveLength(4000)
-    expect(fallback.tickets[0]!.reports[0]!.truncated).toBe(true)
+    // 同一张票另起一轮：0、负数与不传一个样，都整段返回。
+    for (const args of [{}, { id: 't-long' }, { id: 't-long', maxChars: 0 }, { id: 't-long', maxChars: -1 }]) {
+      const output = (await mount(logs()).call('dispatch_read', { ...args, id: 't-long' })) as ReportsOutput
+      expect(output.tickets[0]!.reports[0]!.text).toBe(long)
+      expect(output.tickets[0]!.reports[0]!.truncated).toBeUndefined()
+    }
   })
 
   it('坏票 id 当场报错，不静默给一份空报告', async () => {

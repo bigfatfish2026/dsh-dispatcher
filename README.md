@@ -47,7 +47,7 @@ dsh --profile <name> --dump-config | grep 'dsh-dispatcher'
 |---|---|---|
 | `dispatch_open` | 主会话 | 一步开票：挑档、起子会话、写票，回执给票号和当前未结数 |
 | `dispatch_send` | 主会话 | 往票里追加一条给子会话的话；它活着且空闲就当场送到，否则排队 |
-| `dispatch_read` | 主会话 | 读子会话交回来的报告，读完标记已读；省略 `id` 读所有还有未读的票。`limit` 是行数（默认 20），`maxChars` 是每行字数上限（默认 4000，传 0 或负数 = 不限，长报告一次读全） |
+| `dispatch_read` | 主会话 | 读子会话交回来的报告，读完标记已读；省略 `id` 读所有还有未读的票。`limit` 是行数（默认 20），`maxChars` 是每行字数上限（可选，不传 = 不裁、整段返回） |
 | `dispatch_list` | 主会话 | 列票：`!` 卡住、`»n` 子会话还没收到的消息、`«n` 还没读的报告 |
 | `dispatch_block` | 主会话 | 等人拍板时把票挂起，写清在等什么 |
 | `dispatch_close` | 主会话 | 收工：`done` 交活、`dropped` 不干了；排队消息作废、子会话停掉 |

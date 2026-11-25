@@ -47,7 +47,7 @@ The full key list, defaults, and the event model live in [docs/internals.en.md](
 |---|---|---|
 | `dispatch_open` | main session | Open a ticket in one step: pick a preset, start a worker, write the ticket; returns its id and the open count |
 | `dispatch_send` | main session | Append a message for the worker; delivered now if it is idle, queued otherwise |
-| `dispatch_read` | main session | Read reports the worker left behind and mark them read; omit `id` for every ticket with unread reports |
+| `dispatch_read` | main session | Read reports the worker left behind and mark them read; omit `id` for every ticket with unread reports. `limit` is the line count (default 20); `maxChars` is an optional per-report character cap (omitted = no truncation, whole report) |
 | `dispatch_list` | main session | List tickets: `!` gone quiet, `»n` messages not yet received, `«n` reports not yet read |
 | `dispatch_block` | main session | Park a ticket while a person decides something |
 | `dispatch_close` | main session | Finish it: `done` when the work landed, `dropped` when abandoned; queued messages are voided and the worker is stopped |
