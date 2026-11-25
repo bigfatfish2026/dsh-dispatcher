@@ -6,6 +6,8 @@
 
 ### Added
 
+`dispatch_read` 新增参数 `maxChars`：每条报告的字符上限，默认 `4000`（不传时行为与以前逐字一致），传更大的值按值截，传 `0` 或负数表示不限——比 4000 字长的报告以前只能读回前 4000 字并在 `truncated` 里标着，现在加一个参数就能一次读全，不用绕去翻存储。行数仍由 `limit` 管（默认 20）。
+
 提示段按「这段讲哪些工具」判，不再按段名拼。新增配置 `promptSectionFamilies`（段名 → 工具 glob 表，默认 11 行），`tool:bili-notify` 现在认得 `bili_mentions` / `bili_replies` / `bili_comment_reply`，`tool:jobs` 认得 `job_*`，`tool:workflow` 认得 `subagent`——这三段以前因为段名凑不出成员而永远剪不掉。表外的 `tool:<group>` 段照旧按前缀/后缀判，`mcp:<server>` 照旧按自己的命名空间判。
 
 裁剪判据的「工具可不可见」从 `assembly.tools` 换成**会话的工具面上限**：`assembly.tools` 是 restriction 之前的全量，拿它判等于每个段都「有成员可见」，一个都剪不掉；上限按 `ctx.tools.get(name, agent.ctx)` 逐个探（restriction 会读成 absent），全局名字取自插件 ctx 的 `tools.schemas()`。`src/router.ts` 拆出 `installAgentCore` / `installWorkerRestrict`，新增 `installPresetTrim`：挂了 preset 的会话（工具面归那档）现在也挂裁剪钩子，只剥对不上的说明段、不装任何 restriction，同一只会话重复 `agent/created` 只挂一遍。新增 `promptPruneLog`（默认 true）：每拍装配都打一行 `[dispatcher] pruned N sections for hidden tools: …`，不再一轮只打一次。

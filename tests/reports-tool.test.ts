@@ -240,6 +240,52 @@ describe('dispatch_read', () => {
     expect(second!.truncated).toBeUndefined()
   })
 
+  it('maxChars 放大就是全文：正文一个字不少，不带 truncated', async () => {
+    const long = 'x'.repeat(9000)
+    const file = logFile([
+      { id: 't-long', at: T(0), goal: '长报告', status: 'open' },
+      { id: 't-long', at: T(1), report: { id: 'l-1', text: long } },
+    ])
+    const { call } = mount(file)
+
+    const output = (await call('dispatch_read', { id: 't-long', maxChars: 10000 })) as ReportsOutput
+    const [report] = output.tickets[0]!.reports
+    expect(report!.text).toBe(long)
+    expect(report!.truncated).toBeUndefined()
+  })
+
+  it('maxChars 传 0 或负数 = 不限，比默认 4000 还长的报告也整段回来', async () => {
+    const long = 'y'.repeat(12000)
+    for (const maxChars of [0, -1]) {
+      const file = logFile([
+        { id: 't-long', at: T(0), goal: '超长报告', status: 'open' },
+        { id: 't-long', at: T(1), report: { id: 'l-1', text: long } },
+      ])
+      const { call } = mount(file)
+
+      const output = (await call('dispatch_read', { id: 't-long', maxChars })) as ReportsOutput
+      const [report] = output.tickets[0]!.reports
+      expect(report!.text).toHaveLength(12000)
+      expect(report!.truncated).toBeUndefined()
+    }
+  })
+
+  it('maxChars 给小值按字截、标 truncated；不传仍走默认 4000', async () => {
+    const logs = (): string =>
+      logFile([
+        { id: 't-long', at: T(0), goal: '长报告', status: 'open' },
+        { id: 't-long', at: T(1), report: { id: 'l-1', text: 'z'.repeat(5000) } },
+      ])
+
+    const small = (await mount(logs()).call('dispatch_read', { id: 't-long', maxChars: 10 })) as ReportsOutput
+    expect(small.tickets[0]!.reports[0]).toMatchObject({ text: 'z'.repeat(10), truncated: true })
+
+    // 同一张票另起一轮：不传 maxChars，默认还是 4000。
+    const fallback = (await mount(logs()).call('dispatch_read', { id: 't-long' })) as ReportsOutput
+    expect(fallback.tickets[0]!.reports[0]!.text).toHaveLength(4000)
+    expect(fallback.tickets[0]!.reports[0]!.truncated).toBe(true)
+  })
+
   it('坏票 id 当场报错，不静默给一份空报告', async () => {
     const { call } = mount(ticketWithReports())
     await expect(call('dispatch_read', { id: 't-nope' })).rejects.toThrow(/没有票 t-nope/)

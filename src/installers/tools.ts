@@ -32,6 +32,21 @@ const STATUSES = TICKET_STATUSES
 const RESOURCE_PREFIX = /^(?:file|dir|git|svc|port|dev):/i
 const PATH_PREFIX = /^(?:file|dir|git|dev):/i
 
+/** 一条报告正文默认最多给多少字：长报告按这个默认截，别把上下文一次塞满。 */
+const REPORT_TEXT_MAX = 4000
+
+/**
+ * `dispatch_read` 的 `maxChars` 折成每行的字数上限。
+ *
+ * 不给、给了非数、或 `Infinity`：走默认 4000（不传参数的行为一个字节不变）；
+ * 给正数：按给的数（向下取整，至少 1 字）；给 0 或负数：不限，返回 0。
+ */
+function reportTextCap(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return REPORT_TEXT_MAX
+  if (raw <= 0) return 0
+  return Math.max(1, Math.floor(raw))
+}
+
 /**
  * 票工具收路径：裸路径补 `file:` 前缀，已是六种资源前缀的原样留下。
  *
@@ -206,6 +221,10 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
         id: { type: 'string', description: 'Ticket id; omit for every ticket with unread reports.' },
         limit: { type: 'number', description: 'Max report lines per ticket (default 20).' },
         includeRead: { type: 'boolean', description: 'Also return reports already read.' },
+        maxChars: {
+          type: 'number',
+          description: 'Max characters per report line (default 4000). Pass a larger value, or 0/negative for no limit.',
+        },
       },
       output: {
         schema: {
@@ -313,13 +332,15 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
         })
         // 看过的票从巡检事实里摘掉：下一轮快照里它就不出现了。
         for (const ticket of page.tickets) sweepFacts.forget(ticket.id, ['report', 'no-report'])
+        // 一条报告可能很长：默认截到 4000 字，别把上下文一次塞满。传更大的
+        // maxChars 或 0/负数（不限）就能一次读全，不用换个出口去翻日志。
+        const cap = reportTextCap(args.maxChars)
         let returned = 0
         let markedRead = 0
         const tickets = page.tickets.map((ticket) => {
           const reports = ticket.reports.map((line, index) => {
             if (!line.read) markedRead += 1
-            // 一条报告可能很长：截到 4000 字，别把上下文一次塞满。
-            const text = line.text.length > 4000 ? line.text.slice(0, 4000) : line.text
+            const text = cap > 0 && line.text.length > cap ? line.text.slice(0, cap) : line.text
             return {
               n: line.n ?? index + 1,
               at: line.at,
