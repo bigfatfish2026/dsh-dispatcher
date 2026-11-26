@@ -111,7 +111,15 @@ export const REVERT_AUDIT_MS = 60 * 60 * 1000
  *   `/tmpfoo` 不匹配）；
  * - 不带 `/` = 任意层级的目录段（`backups/` 匹配 `/a/backups/x`，不匹配
  *   `/a/mybackups/x`），或者文件名（`.DS_Store`）；
- * - 带 `*` = 文件名通配符（`*.bak` 匹配 `/a/x.yml.bak`）。
+ * - 带 `*` = 通配符：条目没有 `/` 时先比文件名（`*.bak` 匹配 `/a/x.yml.bak`），
+ *   条目里有 `/` 时按整条路径比（星号打头的整路径条目，命中任意层级
+ *   `.bak-t-<票号>/` 下的文件）。
+ *
+ * 条目按票库实测补过两轮：第一轮 786632a 补 `/tmp/`、`backups/`、`logs/`、`*.bak-*`
+ * 这些（票 t-mwn0xmdc-o8r8、t-mwn2jrdm-b40e）；第二轮补的是 1015 条越界重放里
+ * 今天仍误报的 28 条形态（docs/sweep-reconcile-misreport-2026-11-25.md §5）：
+ * 单数 `backup/` 17 条、`.bak-t-<票号>/` 目录段 6 条、`.bak2` 2 条、不在 `logs/` 下的
+ * `.log` 3 条。加宽的是「明显是备份/日志」的名字形态，业务源码仍不放过。
  *
  * 配置项 `outOfScopeAllow` 整体覆盖这张表，`outOfScopeAllowEnabled=false` 关掉
  * 这一层判定。
@@ -122,8 +130,15 @@ export const DEFAULT_OUT_OF_SCOPE_ALLOW: readonly string[] = [
   '/var/tmp/',
   'tmp/',
   'backups/',
+  // 单数 backup/：~/memory/backup/、~/fatfish/backup/ 都是单数；
+  // 不是 backups 的近邻通配，mybackup/ 不吃。
+  'backup/',
+  // 手工备份目录名带票号：plugins/dsh-memory/.bak-t-<票号>/。
+  '*/.bak-t-*',
   // 日志与构建产物。
   'logs/',
+  // 不在 logs/ 目录里的日志文件（queue_song.log 这类）：按文件名后缀认。
+  '*.log',
   'node_modules/',
   '.git/',
   '__pycache__/',
@@ -132,6 +147,8 @@ export const DEFAULT_OUT_OF_SCOPE_ALLOW: readonly string[] = [
   '*.bak',
   '*.bak.*',
   '*.bak-*',
+  // 重复后缀：round.js.bak2（*.bak 要求正好收在 .bak，接不上数字）。
+  '*.bak2',
   '*.orig',
   '*.orig.*',
   '*.orig-*',

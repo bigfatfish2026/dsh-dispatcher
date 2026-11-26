@@ -32,6 +32,8 @@
 
 提示段裁剪看不到真正发出去的工具：主会话工具面里没有 `bash` / `job_*` / `create_goal` / `workflow` / `browser_*` / `bilibili_*` / `mcp_*`，提示词里却一直留着这九段英文说明。两层一起修。①可见性判据从 `ctx.tools.get(name, agent.ctx)` 换成会话实际收到的 schema 投影：新增 `sentSurface(agent)`，走 `tools.schemas(agent.ctx)`（退 `definitions(agent.ctx)`，两者都没有才回落到原来的探针）。旧探针问的是会话自己的 scope，而 `dsh-tools` 的 `view()` 不对 `own` 层施加自己的 restriction，主会话 `restrict({allow:…})` 之后 `get("bash")` 照样返回，`tool:bash` 永远剪不掉；`schemas` 是 `definitions(...)` 的投影，只含 restriction 之后还在的名字，会话自己那层注册的也带在内，不比旧探针窄。②`pruneToolSections` 的剪裁词汇表只取 surface 与段 group，不再并入 allow 名单——旧实现里 `tool:web_search` 的正文提到 `web_fetch`、`tool:browser` 的正文提到 `read`，被段内名字反查按白名单救活。反查本身保留，只认这次真的发出去的名字。`pruneToolSections` 的 `allow` 参数随之删掉，调用方少传一个实参。
 
+收工对账白名单补上票库实测仍误报的四类备份/日志形态（1015 条 `outOfScope` 重放里最后 28 条的成因，见 `docs/sweep-reconcile-misreport-2026-11-25.md` §5）：单数 `backup/`（`~/memory/backup/`、`~/fatfish/backup/` 都是单数，`mybackup/` 不吃）、手工备份目录 `.bak-t-<票号>/`（整路径通配，任意层级）、`.bak2` 后缀、不在 `logs/` 目录下的 `*.log` 文件。目录边界判定没动；业务源码照旧报。`tests/out-of-scope-allow.test.ts` 补 6 组用例（21 → 27 条），原来那条「`logs2/` 不吃 `logs/`」的样例从 `a.log` 换成 `a.txt`——`.log` 现在按后缀认，不靠目录段。
+
 Tests: 全量 `npm test` 81 个文件 950 条全绿，`tsc --noEmit` 干净，`npm run build` 通过。
 
 ## 2.3.0

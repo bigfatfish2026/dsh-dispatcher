@@ -64,6 +64,64 @@ describe('合理产物白名单不报', () => {
   })
 })
 
+describe('票库实测的 28 条误报形态不报（票 bl-mwm3cjni-96ed）', () => {
+  // 依据：docs/sweep-reconcile-misreport-2026-11-25.md §5，1015 条越界重放里
+  // 今天仍误报的 28 条 = 单数 backup/ 17 + .bak-t-<票号>/ 6 + .bak2 2 + .log 3。
+  it('单数 backup/ 目录段不报：memory/backup、fatfish/backup 都是单数', () => {
+    expect(
+      report([
+        'file:~/fatfish/memory/backup/memory-before-lexicon-20261113-2145.db',
+        'file:~/memory/backup/2026-11-20T23-07-pre-rollback-memory.db-wal',
+        'file:~/fatfish/backup/entity-lexicon-20261115.json',
+      ]),
+    ).toEqual([])
+  })
+
+  it('单数 backup/ 不靠近邻通配：mybackup/、backup2/ 仍报', () => {
+    expect(report(['file:~/mybackup/x.db'])).toEqual(['file:~/mybackup/x.db'])
+    expect(report(['file:~/fatfish/backup2/x.db'])).toEqual(['file:~/fatfish/backup2/x.db'])
+  })
+
+  it('.bak-t-<票号>/ 目录段不报：任意层级、文件在目录里多深都算', () => {
+    expect(
+      report([
+        'file:~/fatfish/plugins/dsh-memory/.bak-t-mweuicey-qlq9/cordis.patch.yml.before',
+        'file:~/fatfish/plugins/dsh-memory/.bak-t-mweuicey-qlq9/lib/store.js',
+        'file:~/fatfish/plugins/dsh-memory/.bak-t-mweuicey-qlq9/test/memory-save-contract.test.mjs',
+        'dir:~/fatfish/plugins/dsh-memory/.bak-t-abc123',
+      ]),
+    ).toEqual([])
+  })
+
+  it('.bak-t- 只认带横杠的目录段：.bak-tools/ 仍报', () => {
+    expect(report(['file:~/fatfish/plugins/x/.bak-tools/a.js'])).toEqual([
+      'file:~/fatfish/plugins/x/.bak-tools/a.js',
+    ])
+  })
+
+  it('.bak2 后缀不报，但后缀要正好收在 .bak2（.bak2x 仍报）', () => {
+    expect(
+      report([
+        'file:~/fatfish/plugins/dsh-ego/lib/engines/round.js.bak2',
+        'file:~/fatfish/plugins/dsh-ego/test/tick-ticket-gate.test.mjs.bak2',
+      ]),
+    ).toEqual([])
+    expect(report(['file:~/fatfish/plugins/dsh-ego/lib/engines/round.js.bak2x'])).toEqual([
+      'file:~/fatfish/plugins/dsh-ego/lib/engines/round.js.bak2x',
+    ])
+  })
+
+  it('不在 logs/ 下的 .log 文件也不报', () => {
+    expect(
+      report([
+        'file:~/fatfish/queue_song.log',
+        'file:~/fatfish/sbi/kb/ledger/step1b_20261118.log',
+        'file:~/fatfish/sbi/kb/ledger/step5_verify_20261118.log',
+      ]),
+    ).toEqual([])
+  })
+})
+
 describe('目录边界按段判，不吃近邻', () => {
   it('/tmp/ 不匹配 /tmpfoo', () => {
     expect(isAllowedProduct('file:/tmpfoo/a.txt', DEFAULT_OUT_OF_SCOPE_ALLOW)).toBe(false)
@@ -76,7 +134,8 @@ describe('目录边界按段判，不吃近邻', () => {
   })
 
   it('logs/ 不匹配 logs2/，.git/ 不匹配 .gitignore', () => {
-    expect(isAllowedProduct('file:~/fatfish/logs2/a.log', DEFAULT_OUT_OF_SCOPE_ALLOW)).toBe(false)
+    // 用 .txt 而不是 .log：`*.log` 是按后缀认的，logs2/a.log 已经算日志文件了。
+    expect(isAllowedProduct('file:~/fatfish/logs2/a.txt', DEFAULT_OUT_OF_SCOPE_ALLOW)).toBe(false)
     expect(isAllowedProduct('file:~/fatfish/.gitignore', DEFAULT_OUT_OF_SCOPE_ALLOW)).toBe(false)
   })
 
