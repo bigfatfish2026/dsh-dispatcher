@@ -28,12 +28,15 @@ README 的脚注：配置全表、事件模型、巡检与工具面。日常用�
 | `presetStrategy` | `llm` \| `static` | `llm` | `llm` 问一次小模型选档；`static` 直接用默认档 |
 | `classifyModel` | string | `deepseek/deepseek-flash` | 选档模型，写成 `provider/model` |
 | `classifyEffort` | string | `off` | 选档推理档；空串 = 路由默认 |
-| `classifyTimeoutMs` | number | `8000` | 选档最多等多久，超时回落默认档 |
-| `geminiDecision.enabled` | boolean | `false` | 命令判定的第三层：模型判不出结论时问本机 decision 桥；默认关，关着时一次请求都不发 |
-| `geminiDecision.baseUrl` | string | `http://127.0.0.1:3427` | 本机桥地址，路径固定 `/systemone`；插件不读 key |
-| `geminiDecision.model` | string | `gemini-decision-1` | 桥透传给上游的模型名 |
-| `geminiDecision.timeoutMs` | number | `2000` | 单次请求超时；到点建议作废，走关键词表 |
-| `geminiDecision.minConfidence` | number | `0.85` | 判 yes 的概率门槛；低于它仍走关键词表 |
+| `classifyTimeoutMs` | number | `30000` | 选档最多等多久，超时回落默认档。group/ds 在 effort=low 下光 reasoning 就要 8 秒，8000 必撞墙 |
+| `commandHintModel` | string | `magpie/ustb-sal/deepseek-v4.1-flash` | 「这活要不要跑命令」的判定模型；斜杠前那段必须是宿主注册的 provider id |
+| `commandHintEffort` | string | `low` | 命令判定的推理档；该路由没声明 `off`，取最低档 |
+| `commandHintTimeoutMs` | number | `20000` | 命令判定最多等多久；比选档短一档，但同一条 reasoning 路由，4000 不够 |
+| `geminiDecision.enabled` | boolean | `true` | 命令判定的第二层：强信号之后、大模型之前问本机 decision 模型；关着时一次请求都不发，顺序退回「强信号 → 大模型 → 词表」 |
+| `geminiDecision.baseUrl` | string | `http://127.0.0.1:3425` | magpie 网关地址，路径固定 `/v1/systemone`；插件不读 key |
+| `geminiDecision.model` | string | `gemini-decision-1` | 透传给网关的模型名 |
+| `geminiDecision.timeoutMs` | number | `2000` | 单次请求超时；到点答案作废，落到大模型 |
+| `geminiDecision.minConfidence` | number | `0.85` | 采信门槛（yes/no 都算）；低于它落到大模型 |
 | `allowedPresets` | string[] | `[]` | 允许档位镜像，空 = 不校验；正常部署抄 profile 的 `allowedAgentPresets` |
 | `commandKeywords` | string[] | 内置 17 词 | 「要跑命令」关键词兜底表，可改 |
 | `rejectOnMismatch` | boolean | `true` | 选档一致性校验总开关 |
@@ -61,7 +64,7 @@ README 的脚注：配置全表、事件模型、巡检与工具面。日常用�
 | `maxWaitMs` | number | `5000` | `job_output` 最多占用主会话多久 |
 | `routerRestrict` | boolean | `true` | 给每个非 worker 会话装 `routerTools` 白名单 |
 | `routerEscapeFile` | string | `~/.dsh/no-restrict` | 这个文件存在时不装白名单 |
-| `routerTools` | string[] | 33 个名字 | 主会话保留的全局工具名，见 `src/config.ts` 的 `DEFAULT_ROUTER_TOOLS` |
+| `routerTools` | string[] | 见 `src/config.ts` | 主会话保留的全局工具名；`DEFAULT_ROUTER_TOOLS` 是唯一来源，这里不重复数字 |
 | `extraRouterTools` | string[] | `[]` | 额外保留的全局工具名（MCP 之类），逐条点名 |
 | `workerToolDeny` | boolean | `true` | 把 `workerDenyTools` 从 worker 的工具 schema 里摘掉 |
 | `workerDenyTools` | string[] | 7 个名字 | worker 看不见写记忆工具，见 `DEFAULT_WORKER_DENY_TOOLS` |

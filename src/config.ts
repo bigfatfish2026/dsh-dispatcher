@@ -59,7 +59,6 @@ export const DEFAULT_ROUTER_TOOLS: readonly string[] = [
   TOOL_NAMES.logAction,
   // 会话之间传话、收队列、看谁还活着：这三样和票无关，留在主会话。
   'send_message',
-  'interrupt_agent',
   'list_agents',
   // Session bookkeeping.
   'todo_write',
@@ -213,7 +212,7 @@ export interface Config {
   presetStrategy: 'llm' | 'static'
   /** 选档用的模型，写成 `provider/model`。 */
   classifyModel: string
-  /** 选档的推理档 id；空串 = 路由默认。今天 `none`（yml 里写 `off`）。 */
+  /** 选档的推理档 id；空串 = 路由默认。今天 `low`（group/ds 只声明 low/high/max，没有 off）。 */
   classifyEffort: string
   /** 选档最多等多久，毫秒。到点就回落默认档，不阻塞开票。 */
   classifyTimeoutMs: number
@@ -227,9 +226,9 @@ export interface Config {
   /** 命令判定最多等多久，毫秒。比选档更短：晚到就按词表先派。 */
   commandHintTimeoutMs: number
   /**
-   * 命令判定的第三层：本机 decision 桥（方案 D2）。默认关；关着时
-   * `classifyNeedsCommand` 一次请求都不发，结论与接入前逐字一致。
-   * 强信号与模型结论都不经过它——只在模型判不出结论时补一票。
+   * 命令判定的第二层：本机 decision 模型（方案 D2），走 magpie 网关的 /v1/systemone。
+   * 默认开：强信号之后先问它，置信度过门槛就采信，模型那次调用省掉；低置信 / 超时 /
+   * 报错才落到大模型。关掉时一次请求都不发，顺序退回「强信号 → 大模型 → 词表」。
    */
   geminiDecision: {
     enabled: boolean
@@ -407,14 +406,14 @@ export const Config: Schema<Config> = Schema.object({
       'How a new ticket picks its preset. llm: ask a small model once, validated against the registry, falling back to defaultPreset on any failure. static: use defaultPreset directly and spend no call. When the main session itself carries a preset it wins over both.',
     ),
   classifyModel: Schema.string()
-    .default('deepseek/deepseek-flash')
+    .default('magpie/group/ds')
     .description(
       'Model used for preset classification, written provider/model. The provider name must be one the host configures; a wrong route is not fatal (the ticket still opens on defaultPreset) but it logs a warning every time.',
     ),
   classifyEffort: Schema.string()
-    .default('off')
+    .default('low')
     .description(
-      'Reasoning effort for the classification call. Empty means the model default. off/none is the right choice: the task is one short classification, thinking costs seconds per ticket.',
+      'Reasoning effort for the classification call. Empty means the model default. low is the right choice: the default route (group/ds) only declares low/high/max, so off would be rejected as UNSUPPORTED_REASONING_EFFORT, and the task is one short classification where low costs no visible time.',
     ),
   classifyTimeoutMs: Schema.natural()
     .default(CLASSIFY_TIMEOUT_MS)
@@ -438,35 +437,35 @@ export const Config: Schema<Config> = Schema.object({
     ),
   geminiDecision: Schema.object({
     enabled: Schema.boolean()
-      .default(false)
+      .default(true)
       .description(
-        'Third layer of the command judgement: ask the local gemini-decision bridge only when the model gave no conclusion. Off by default; while off, no request is made and the keyword table decides exactly as before. Strong signals and model answers never go through the bridge.',
+        'Second layer of the command judgement: ask the local gemini-decision model right after the strong-signal check, before the llm judgement. On by default; while off no request is made and the order is strong signal -> llm -> keyword table.',
       ),
     baseUrl: Schema.string()
       .default(GEMINI_DECISION_BASE_URL)
-      .description('Local decision bridge; the path /systemone is fixed. The plugin never reads the API key.'),
+      .description('magpie gateway host:port; the path /v1/systemone is fixed. The plugin never reads the API key.'),
     model: Schema.string()
       .default(GEMINI_DECISION_MODEL)
-      .description('Model name forwarded to the bridge as is.'),
+      .description('Model name forwarded to the gateway as is.'),
     timeoutMs: Schema.natural()
       .default(GEMINI_DECISION_TIMEOUT_MS)
       .description(
-        'One request timeout, in milliseconds (plan cap: 2000). On timeout the advice is dropped and the keyword table decides; never wait for the bridge.',
+        'One request timeout, in milliseconds (plan cap: 2000). On timeout the answer is dropped and the llm judgement runs; never wait for the decision model.',
       ),
     minConfidence: Schema.number()
       .default(GEMINI_DECISION_MIN_CONFIDENCE)
       .description(
-        'Probability needed before a "yes" replaces the keyword table. Below it the keyword table still decides, even when the bridge says yes.',
+        'Confidence needed before a yes/no answer is taken as final. Below it the llm judgement runs, even when the decision model answered.',
       ),
   })
     .default({
-      enabled: false,
+      enabled: true,
       baseUrl: GEMINI_DECISION_BASE_URL,
       model: GEMINI_DECISION_MODEL,
       timeoutMs: GEMINI_DECISION_TIMEOUT_MS,
       minConfidence: GEMINI_DECISION_MIN_CONFIDENCE,
     })
-    .description('Local gemini-decision bridge for the command judgement (plan D2).'),
+    .description('Local gemini-decision model for the command judgement (plan D2), called through the magpie gateway.'),
   allowedPresets: Schema.array(Schema.string())
     .default([])
     .description(

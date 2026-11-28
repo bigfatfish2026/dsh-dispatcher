@@ -28,12 +28,15 @@ The footnotes to the README: the full config table, the event model, sweeps, and
 | `presetStrategy` | `llm` \| `static` | `llm` | `llm` asks a small model once; `static` uses the default preset |
 | `classifyModel` | string | `deepseek/deepseek-flash` | Model for preset selection, as `provider/model` |
 | `classifyEffort` | string | `off` | Reasoning level for that call; empty means the route default |
-| `classifyTimeoutMs` | number | `8000` | How long selection may take before falling back to the default preset |
-| `geminiDecision.enabled` | boolean | `false` | Third layer of the command judgement: ask the local decision bridge only when the model gave no conclusion. Off by default; while off no request is made |
-| `geminiDecision.baseUrl` | string | `http://127.0.0.1:3427` | Local bridge; path `/systemone` is fixed. The plugin never reads the API key |
-| `geminiDecision.model` | string | `gemini-decision-1` | Model name forwarded to the bridge |
-| `geminiDecision.timeoutMs` | number | `2000` | One request timeout; on expiry the advice is dropped and the keyword table decides |
-| `geminiDecision.minConfidence` | number | `0.85` | Probability needed before a "yes" replaces the keyword table |
+| `classifyTimeoutMs` | number | `30000` | How long selection may take before falling back to the default preset. group/ds spends 8s on reasoning alone at effort=low, so 8000 always lost |
+| `commandHintModel` | string | `magpie/ustb-sal/deepseek-v4.1-flash` | Model for the one-line "does this ticket need commands?" judgement; the part before the first slash must be a provider id the host registered |
+| `commandHintEffort` | string | `low` | Reasoning level for that judgement; the route declares no `off`, so the lowest level it accepts |
+| `commandHintTimeoutMs` | number | `20000` | How long the command judgement may take; shorter than selection, but the same reasoning route, so 4000 was not enough |
+| `geminiDecision.enabled` | boolean | `true` | Second layer of the command judgement: ask the local decision model after the strong-signal check and before the llm judgement. While off no request is made and the order is strong signal -> llm -> keyword table |
+| `geminiDecision.baseUrl` | string | `http://127.0.0.1:3425` | magpie gateway; path `/v1/systemone` is fixed. The plugin never reads the API key |
+| `geminiDecision.model` | string | `gemini-decision-1` | Model name forwarded to the gateway |
+| `geminiDecision.timeoutMs` | number | `2000` | One request timeout; on expiry the answer is dropped and the llm judgement runs |
+| `geminiDecision.minConfidence` | number | `0.85` | Confidence needed before a yes/no answer is taken as final; below it the llm judgement runs |
 | `allowedPresets` | string[] | `[]` | Mirror of the presets this deployment may pick; empty disables the check. Copy `allowedAgentPresets` from the profile |
 | `commandKeywords` | string[] | 17 built-ins | Fallback keywords meaning "this needs commands"; editable |
 | `rejectOnMismatch` | boolean | `true` | Master switch for the preset consistency guard |
@@ -61,7 +64,7 @@ The footnotes to the README: the full config table, the event model, sweeps, and
 | `maxWaitMs` | number | `5000` | Longest a job wait may hold the main session |
 | `routerRestrict` | boolean | `true` | Install the router whitelist on every non-worker session |
 | `routerEscapeFile` | string | `~/.dsh/no-restrict` | While this file exists, no whitelist is installed |
-| `routerTools` | string[] | 33 names | Global tool names the main session keeps; see `DEFAULT_ROUTER_TOOLS` in `src/config.ts` |
+| `routerTools` | string[] | see `src/config.ts` | Global tool names the main session keeps; `DEFAULT_ROUTER_TOOLS` is the only source, the count is not repeated here |
 | `extraRouterTools` | string[] | `[]` | Extra global names to keep (MCP and friends), named one by one |
 | `workerToolDeny` | boolean | `true` | Strip `workerDenyTools` from every worker's tool schema |
 | `workerDenyTools` | string[] | 7 names | Memory-write tools a worker cannot see; see `DEFAULT_WORKER_DENY_TOOLS` |
