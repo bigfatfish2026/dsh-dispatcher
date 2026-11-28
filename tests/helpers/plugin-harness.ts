@@ -21,6 +21,7 @@ import {
   GEMINI_DECISION_MIN_CONFIDENCE,
   GEMINI_DECISION_MODEL,
   GEMINI_DECISION_TIMEOUT_MS,
+  REPORT_MAX_CHARS,
 } from '../../src/defaults'
 import { DEFAULT_COMMAND_KEYWORDS } from '../../src/tickets/preset-guard'
 import type { Config } from '../../src/config'
@@ -69,6 +70,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     // 已废弃：只为老 profile 还能加载，计数不看它。
     maxOpen: 8,
     briefMaxColumns: 34,
+    reportMaxChars: REPORT_MAX_CHARS,
     outOfScopeAllowEnabled: true,
     outOfScopeAllow: [...DEFAULT_OUT_OF_SCOPE_ALLOW],
     // 定时器关掉：插件层测的是接线，不是拍子。schema 的最小值 500 只校验 yml，

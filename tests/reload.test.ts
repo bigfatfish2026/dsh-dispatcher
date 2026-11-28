@@ -16,6 +16,7 @@ import {
   GEMINI_DECISION_MIN_CONFIDENCE,
   GEMINI_DECISION_MODEL,
   GEMINI_DECISION_TIMEOUT_MS,
+  REPORT_MAX_CHARS,
 } from '../src/defaults'
 import { DEFAULT_COMMAND_KEYWORDS } from '../src/tickets/preset-guard'
 import type { Config } from '../src/config'
@@ -61,6 +62,7 @@ function testConfig(overrides: Partial<Config> = {}): Config {
     maxQueued: 4,
     maxOpen: 4,
     briefMaxColumns: 20,
+    reportMaxChars: REPORT_MAX_CHARS,
     outOfScopeAllowEnabled: true,
     outOfScopeAllow: [...DEFAULT_OUT_OF_SCOPE_ALLOW],
     sweepMs: 0,

@@ -23,6 +23,7 @@ import {
   MAX_QUEUED,
   REPEAT_WINDOW_MINUTES,
   REPORT_DIGEST_SECONDS,
+  REPORT_MAX_CHARS,
   RUNNING_REMINDER_MINUTES,
   SWEEP_MS,
   WAITING_MINUTES,
@@ -272,6 +273,12 @@ export interface Config {
    */
   briefMaxColumns: number
   /**
+   * 一份 `dispatch_report` 正文最多多少字，0 = 不限。按 Unicode 码点算（中文一字
+   * 算 1，空白、标点、换行各算 1），默认 REPORT_MAX_CHARS。只卡工具写入，
+   * auto 报告与旧报告不受影响。
+   */
+  reportMaxChars: number
+  /**
    * 收工对账白名单开关。true（默认）：备份、临时文件、构建产物这类票外写入不算
    * 越界；false：退回老口径，只有声明的 writes 才算覆盖。
    */
@@ -517,6 +524,11 @@ export const Config: Schema<Config> = Schema.object({
     .default(BRIEF_MAX_COLUMNS)
     .description(
       'Longest ticket brief, measured in character columns: a CJK character counts 2, a half-width one 1. The default (34) is 17 汉字, measured on a small screen. dispatch_open requires a brief and rejects a blank one.',
+    ),
+  reportMaxChars: Schema.natural()
+    .default(REPORT_MAX_CHARS)
+    .description(
+      'Longest dispatch_report text, counted in Unicode code points: a 汉字 counts 1, and so do whitespace, punctuation and newlines (an emoji is 1). A longer report is rejected with a tool error before anything is written; the message says how many characters it had, how many over, and that long evidence belongs in a file (/tmp for one-off, plans/ or docs/ to keep). The default is 400. Only tool calls are checked: auto reports and reports already in the log are never re-judged. 0 disables the cap.',
     ),
   sweepMs: Schema.number()
     .min(500)

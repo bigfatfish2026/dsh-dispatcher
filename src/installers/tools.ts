@@ -48,6 +48,62 @@ function reportTextCap(raw: unknown): number {
 }
 
 /**
+ * 一份报告正文的字数：按 Unicode 码点算。
+ *
+ * 跟 `defaults.ts` 的 `REPORT_MAX_CHARS` 是同一把尺子：中文一字算 1，空白、标点、
+ * 换行各算 1，emoji 这类代理对也算 1。不用 `String.length`（那是 UTF-16 码元，
+ * emoji 会算 2），更不按字节（中文 3 字节，400 字会被当成 1200）——子会话得能自己
+ * 数准还差几个字，否则「超了 12 字」这种提示没法照着改。
+ */
+function reportCharCount(text: string): number {
+  return Array.from(text).length
+}
+
+/** 上限的写法：0 = 不限，别在文案里写「上限 0 字」这种自相矛盾的话。 */
+function reportCapLine(cap: number): string {
+  return cap > 0 ? `上限 ${cap} 字` : '不限字数'
+}
+
+/**
+ * 「长内容落文件」那句话：工具描述与报错文案共用一份。
+ *
+ * 两边各写一遍的话，往后改落点（比如多一个 `docs/` 之外的去处）就会只改一处，
+ * 模型先看到的描述和撞墙后看到的报错会互相打架。这里只放共用的那一句，前后
+ * 语境（事前说明 / 超了多少）各写各的。
+ */
+const LONG_CONTENT_RULE =
+  '报告是摘要不是文档，长内容落文件：一次性证据放 /tmp，要留档的放仓库 plans/ 或 docs/，报告里只写路径 + 摘要。'
+
+/**
+ * 工具描述里的字数口径：数字取 `config.reportMaxChars`，改配置不用改代码。
+ *
+ * 这段话模型每轮都看得见，所以「报告是摘要不是文档」和「长内容落文件」两句必须
+ * 在调用之前就说明白——等它写完两千字再报错，那一轮就白跑了。
+ */
+function reportLimitSentence(cap: number): string {
+  return `报告按 Unicode 码点算字数（中文一字算 1，空白、标点、换行各算 1），${reportCapLine(cap)}，超了直接报错、这一轮不算交活。${LONG_CONTENT_RULE}`
+}
+
+/**
+ * 交活前卡字数：超了当场抛错，一个字节都不落库。
+ *
+ * dsh-tools 把 execute 抛的错包成 `isError`（`lib/index.js` 的 `toolErrorResult`），
+ * 模型看到的就是下面这段正文。文案给四样：现在多少字、超了多少、怎么改、别分段
+ * 重试——重交一次会多出一条报告，主会话得读两遍，比一次改完更亏。
+ *
+ * 只卡工具写入：`desk.report` 那层不拦，auto 报告与日志里的旧报告都不追溯。
+ */
+function assertReportLength(text: string, cap: number): void {
+  if (cap <= 0) return
+  const count = reportCharCount(text)
+  if (count <= cap) return
+  throw new Error(
+    `报告 ${count} 字，超过${reportCapLine(cap)}，多 ${count - cap} 字。` +
+      `${LONG_CONTENT_RULE}一次改完别分段重试：重交会多出一条报告，主会话得读两遍。`,
+  )
+}
+
+/**
  * 票工具收路径：裸路径补 `file:` 前缀，已是六种资源前缀的原样留下。
  *
  * `normalizeResources` 只认前缀，而这一层最靠近「人写路径」，别让子会话为了报
@@ -591,7 +647,8 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
   const reportTool = defineTool({
     name: TOOL_NAMES.report,
     description:
-      'Hand a report back on the ticket you are working. Append-only: the ticket state stays where it is, the router decides. Call it once when this round is done, or to state a blocker and stop. The report is always recorded: if the paths this round actually touched are not declared in intent, the list is printed at the top of the report and echoed back — pass them again in paths (they are added to intent.writes) or declare them with dispatch_declare. A path allowed only in a send message is not a declaration.',
+      'Hand a report back on the ticket you are working. Append-only: the ticket state stays where it is, the router decides. Call it once when this round is done, or to state a blocker and stop. The report is always recorded: if the paths this round actually touched are not declared in intent, the list is printed at the top of the report and echoed back — pass them again in paths (they are added to intent.writes) or declare them with dispatch_declare. A path allowed only in a send message is not a declaration. ' +
+      reportLimitSentence(config.reportMaxChars),
     parameters: {
       id: { type: 'string', required: true, description: 'Ticket id you were given.' },
       text: { type: 'string', required: true, description: 'What you did, found, or are blocked on.' },
@@ -629,6 +686,8 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
       },
     },
     async execute(args, exec) {
+      // 先卡字数再补声明：字数不合格这一轮等于没交，别顺手把 paths 并进 intent。
+      assertReportLength(args.text, config.reportMaxChars)
       const paths = pathResources((args as { paths?: unknown }).paths, { pathOnly: true, max: 50 })
       const receipt = await desk.report(args.id, args.text, 'worker', callerActorOf(exec), {
         ...(paths.length > 0 ? { paths } : {}),

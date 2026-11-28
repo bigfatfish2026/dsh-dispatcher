@@ -46,6 +46,7 @@ The footnotes to the README: the full config table, the event model, sweeps, and
 | `maxQueued` | number | `4` | Tickets waiting for release: counts `phase=queued` only; the two quotas are counted separately, a full one names itself |
 | `maxOpen` | number | — | Deprecated: older profiles still load (no error) but it no longer limits anything; execution falls back to the `maxExec` default of 8 |
 | `briefMaxColumns` | number | `34` | Display width cap for `brief`; a 汉字 counts as 2 |
+| `reportMaxChars` | number | `400` | Character cap for one `dispatch_report` text, counted in Unicode code points (a 汉字 is 1; whitespace, punctuation and newlines are 1 each). A longer report fails before anything is written: the error names the count, how many over, and the fix — long content goes to a file (`/tmp` for one-off evidence, `plans/` or `docs/` in the repo to keep it) and the report carries the path plus a summary. `0` disables the cap; only tool calls are checked, auto reports and old reports are never re-judged |
 | `sweepMs` | number | `10000` | Sweep interval in ms, minimum 500; `0` disables the timer |
 | `sweepMinutes` | number | — | Obsolete; use `sweepMs`. If set, it wins at `×60000` and logs a warning |
 | `waitingMinutes` | number | `12` | How long a ticket may sit in `waiting` before one reminder |

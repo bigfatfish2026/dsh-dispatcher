@@ -62,38 +62,44 @@ interface ListOutput {
   tickets: Array<{ id: string; pendingReports: number }>
 }
 
+/** 日志里的全部行；空文件回空数组，别让 `''.split('\n')` 造出一条假行。 */
+function rows(file: string): Array<Record<string, unknown>> {
+  const text = readFileSync(file, 'utf8').trim()
+  return text ? text.split('\n').map((line) => JSON.parse(line) as Record<string, unknown>) : []
+}
+
+/**
+ * 一张已派出子会话的票：publisher 是 session-main，worker 是 worker-p1。
+ *
+ * `writes` 给了就写进 intent.writes——字数上限那一组要造「未声明的改动」头部，
+ * 得先有一份声明当对照。
+ */
+function workerTicket(options: { writes?: string[]; goal?: string; brief?: string } = {}): string {
+  const writes = options.writes ?? []
+  return logFile([
+    {
+      kind: 'published',
+      id: 't-own',
+      at: T(0),
+      goal: options.goal ?? '只写自己的票',
+      brief: options.brief ?? '报告归属',
+      publisher: 'session-main',
+      preset: 't1',
+      presetSource: 'fallback',
+      requestId: 'req-report-own',
+      ...(writes.length ? { intent: { writes, reversibility: 'auto' } } : {}),
+    },
+    { kind: 'spawned', id: 't-own', at: T(1), cause: 'tool', workerId: 'worker-p1', preset: 't1' },
+  ])
+}
+
 describe('dispatch_report 归属', () => {
-  /** 一张已派出子会话的票：publisher 是 session-main，worker 是 worker-p1。 */
-  function probeTicket(): string {
-    return logFile([
-      {
-        kind: 'published',
-        id: 't-own',
-        at: T(0),
-        goal: '只写自己的票',
-        brief: '报告归属',
-        publisher: 'session-main',
-        preset: 't1',
-        presetSource: 'fallback',
-        requestId: 'req-report-own',
-      },
-      { kind: 'spawned', id: 't-own', at: T(1), cause: 'tool', workerId: 'worker-p1', preset: 't1' },
-    ])
-  }
-
-  function rows(file: string): Array<Record<string, unknown>> {
-    return readFileSync(file, 'utf8')
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line) as Record<string, unknown>)
-  }
-
   function callWith(host: FakePluginHost, agent: unknown, text: string): Promise<unknown> {
     return host.call('dispatch_report', { id: 't-own', text }, { agent: agent as never })
   }
 
   it('自己名下的 worker 能报：追加一行 reported，票状态不动', async () => {
-    const file = probeTicket()
+    const file = workerTicket()
     const host = mountPlugin({ config: { stateFile: file } })
     const out = (await callWith(host, host.makeAgent('subagent', 'worker-p1'), '干完了')) as {
       id: string
@@ -108,7 +114,7 @@ describe('dispatch_report 归属', () => {
   })
 
   it('别人的 worker 与不是开票方的主会话都拒收，库里一行都不多', async () => {
-    const file = probeTicket()
+    const file = workerTicket()
     const host = mountPlugin({ config: { stateFile: file } })
     const before = rows(file).length
     await expect(callWith(host, host.makeAgent('subagent', 'worker-other'), '冒名报告')).rejects.toThrow(
@@ -317,5 +323,166 @@ describe('dispatch_read', () => {
     expect(after.status).toBe('open')
     expect(after.reports).toHaveLength(3)
     expect(pending(after.reports)).toHaveLength(0)
+  })
+})
+
+/**
+ * `dispatch_report` 的字数硬上限。
+ *
+ * 口径是 Unicode 码点：中文一字算 1，空白、标点、换行各算 1，emoji 算 1。用例
+ * 自己用 `Array.from` 数一遍，不拿 `String.length` 当尺子——尺子错了就测不出错。
+ * 上限只管工具写入：旧报告不追溯（`dispatch_read` 那组已经钉了整段读回），
+ * auto 报告走 `desk.appendReport`，不经过这里。
+ */
+describe('dispatch_report 字数上限', () => {
+  const BASE = '~/fatfish/plugins/dsh-dispatcher'
+  const LIMIT = 400
+  const count = (text: string): number => Array.from(text).length
+
+  /** 一张派出去的票 + 三个动作：交报告、自报改动、拿工具定义。 */
+  function mountReport(file: string, config: Record<string, unknown> = {}) {
+    const host = mountPlugin({ config: { stateFile: file, ...config } })
+    const worker = (): unknown => host.makeAgent('subagent', 'worker-p1')
+    return {
+      host,
+      call: (text: string, extra: Record<string, unknown> = {}) =>
+        host.call('dispatch_report', { id: 't-own', text, ...extra }, { agent: worker() as never }),
+      touch: (paths: string[]) => host.call('dispatch_touch', { paths }, { agent: worker() as never }),
+    }
+  }
+
+  const limitTicket = (options: { writes?: string[] } = {}): string =>
+    workerTicket({ goal: '报告 400 字上限', brief: '报告字数', ...options })
+
+  it('正好 400 字通过：中英混排加换行，落库一字不差', async () => {
+    const file = limitTicket()
+    const { call } = mountReport(file)
+    const head = '改完 dispatch_report 字数上限。\n'
+    const text = head + 'x'.repeat(LIMIT - count(head))
+    expect(count(text)).toBe(LIMIT)
+
+    await expect(call(text)).resolves.toMatchObject({ id: 't-own' })
+    const last = rows(file).at(-1)!
+    expect((last.report as { text: string }).text).toBe(text)
+  })
+
+  it('401 字报错：文案给当前字数、超出多少、改法与「一次改完别分段重试」，一个字节都不落库', async () => {
+    const file = limitTicket()
+    const { call } = mountReport(file)
+    const before = rows(file).length
+
+    const error = (await call('x'.repeat(LIMIT + 1)).catch((thrown: unknown) => thrown)) as Error
+    expect(error).toBeInstanceOf(Error)
+    expect(error.message).toContain('报告 401 字')
+    expect(error.message).toContain('上限 400 字')
+    expect(error.message).toContain('多 1 字')
+    // 怎么改：长内容落文件，两处落点都点明。
+    expect(error.message).toContain('/tmp')
+    expect(error.message).toContain('plans/')
+    expect(error.message).toContain('docs/')
+    expect(error.message).toContain('一次改完别分段重试')
+
+    expect(rows(file)).toHaveLength(before)
+    expect(new TicketStore(file).get('t-own')!.reports).toHaveLength(0)
+  })
+
+  it('全中文按字算：400 个汉字刚好通过，401 个被拒', async () => {
+    const file = limitTicket()
+    const { call } = mountReport(file)
+    expect(count('鱼'.repeat(LIMIT))).toBe(LIMIT)
+
+    await expect(call('鱼'.repeat(LIMIT))).resolves.toMatchObject({ id: 't-own' })
+    await expect(call('鱼'.repeat(LIMIT + 1))).rejects.toThrow(/报告 401 字，超过上限 400 字/)
+  })
+
+  it('代码块逐字计数：围栏和缩进都算，超一个字也拦', async () => {
+    const file = limitTicket()
+    const { call } = mountReport(file)
+    const fence = '```ts\n'
+    const code = 'const a = 1\n'
+    const tail = '```'
+    const text = fence + code + 'x'.repeat(LIMIT - count(fence) - count(code) - count(tail)) + tail
+    expect(count(text)).toBe(LIMIT)
+
+    await expect(call(text)).resolves.toMatchObject({ id: 't-own' })
+    // 代码块原样落库：字数校验不许顺手改正文。
+    const last = rows(file).at(-1)!
+    expect((last.report as { text: string }).text).toBe(text)
+    await expect(call(`${text}x`)).rejects.toThrow(/报告 401 字/)
+  })
+
+  it('空报告还是老口径：报「不能为空」，不被字数校验顶掉', async () => {
+    const file = limitTicket()
+    const { call } = mountReport(file)
+    await expect(call('   ')).rejects.toThrow(/report 不能为空/)
+    await expect(call('   ')).rejects.not.toThrow(/超过上限/)
+  })
+
+  it('未声明路径的头部与硬上限并存：正文 400 照样通过，头部不占字数', async () => {
+    const declared = `file:${BASE}/src/installers/tools.ts`
+    const stray = `file:${BASE}/src/foo.ts`
+    const file = limitTicket({ writes: [declared] })
+    const { call, touch } = mountReport(file)
+    await touch([stray])
+
+    const body = 'x'.repeat(LIMIT)
+    const out = (await call(body)) as { outOfScope?: string[] }
+    expect(out.outOfScope).toEqual([stray])
+
+    const last = rows(file).at(-1)!
+    const recorded = (last.report as { text: string }).text
+    // 头部（未声明的改动 + 补法）拼在正文前面：落库比 400 长，校验却按正文算。
+    expect(recorded).toContain('未声明的改动')
+    expect(recorded.endsWith(body)).toBe(true)
+    expect(count(recorded)).toBeGreaterThan(LIMIT)
+  })
+
+  it('字数不合格时 paths 也不补：intent 不被顺带改一笔', async () => {
+    const file = limitTicket()
+    const { call } = mountReport(file)
+    const late = `file:${BASE}/src/late.ts`
+
+    await expect(call('x'.repeat(LIMIT + 1), { paths: [late] })).rejects.toThrow(/报告 401 字/)
+    expect(new TicketStore(file).get('t-own')!.intent?.writes ?? []).not.toContain(late)
+  })
+
+  it('码点口径：emoji 算 1 个、换行算 1 个，按 UTF-16 会误判', async () => {
+    const file = limitTicket()
+    const { call } = mountReport(file)
+    const fish = '🐟'.repeat(LIMIT)
+    // String.length 是 800：拿它当尺子，400 条鱼会被误判成超限。
+    expect(fish.length).toBe(LIMIT * 2)
+    expect(count(fish)).toBe(LIMIT)
+
+    await expect(call(fish)).resolves.toMatchObject({ id: 't-own' })
+    await expect(call('🐟'.repeat(LIMIT + 1))).rejects.toThrow(/报告 401 字/)
+
+    const newline = `${'x'.repeat(LIMIT - 1)}\n`
+    expect(count(newline)).toBe(LIMIT)
+    await expect(call(newline)).resolves.toMatchObject({ id: 't-own' })
+  })
+
+  it('上限可配：配 800 时 401 放行、801 被拒；配 0 = 不限', async () => {
+    const wide = mountReport(limitTicket(), { reportMaxChars: 800 })
+    await expect(wide.call('x'.repeat(800))).resolves.toMatchObject({ id: 't-own' })
+    await expect(wide.call('x'.repeat(801))).rejects.toThrow(/报告 801 字，超过上限 800 字/)
+
+    const loose = mountReport(limitTicket(), { reportMaxChars: 0 })
+    await expect(loose.call('x'.repeat(5000))).resolves.toMatchObject({ id: 't-own' })
+  })
+
+  it('工具描述带同一口径：数字取配置，并点明长内容落文件', () => {
+    const { host } = mountReport(limitTicket())
+    const description = (host.definition('dispatch_report') as { description?: string }).description ?? ''
+    expect(description).toContain('Unicode 码点')
+    expect(description).toContain('上限 400 字')
+    expect(description).toContain('报告是摘要不是文档')
+    expect(description).toContain('/tmp')
+    expect(description).toContain('plans/')
+    expect(description).toContain('docs/')
+
+    // 描述跟着配置走，不是写死 400。
+    const wide = mountReport(limitTicket(), { reportMaxChars: 800 }).host
+    expect((wide.definition('dispatch_report') as { description?: string }).description).toContain('上限 800 字')
   })
 })

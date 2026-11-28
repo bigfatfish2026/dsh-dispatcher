@@ -46,6 +46,7 @@ README 的脚注：配置全表、事件模型、巡检与工具面。日常用�
 | `maxQueued` | number | `4` | 排队等放行的票上限：只数 `phase=queued` 的票；和执行名额各数各的，谁满说谁 |
 | `maxOpen` | number | — | 已废弃：老配置还能加载（不报错），但不再参与计数，执行名额按 `maxExec` 默认 8 算 |
 | `briefMaxColumns` | number | `34` | `brief` 显示列宽上限，汉字算 2 列 |
+| `reportMaxChars` | number | `400` | 一份 `dispatch_report` 正文的字数上限，按 Unicode 码点算（汉字算 1，空白、标点、换行各算 1）；超了在落库前直接报错，文案给当前字数、超出多少和改法：长内容落文件（一次性证据放 `/tmp`，留档放仓库 `plans/` 或 `docs/`），报告里只写路径 + 摘要。`0` = 不限；只卡工具写入，auto 报告与旧报告不追溯 |
 | `sweepMs` | number | `10000` | 巡检间隔，毫秒，最小 500；`0` 关定时器 |
 | `sweepMinutes` | number | — | 已过时，改用 `sweepMs`；显式配了按 `×60000` 折算并 warn |
 | `waitingMinutes` | number | `12` | `waiting` 满多久提醒一次 |

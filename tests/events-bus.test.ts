@@ -115,9 +115,9 @@ function rows(dbFile: string): Array<{ seq: number; ticketId: string; type: stri
   }>
 }
 
-function mount(dbFile: string, events?: ReturnType<typeof fakeEvents>) {
+function mount(dbFile: string, events?: ReturnType<typeof fakeEvents>, config: Record<string, unknown> = {}) {
   return mountPlugin({
-    config: { store: { backend: 'sqlite', file: dbFile } },
+    config: { store: { backend: 'sqlite', file: dbFile }, ...config },
     ...(events ? { services: { events: events.service } } : {}),
   })
 }
@@ -249,11 +249,16 @@ describe('events 服务在：走 publish，type 是命名空间名', () => {
   })
 })
 
+/**
+ * 这一组造的是 MiB 级报告，测总线的大包与退化分支：`reportMaxChars` 配 0 关掉
+ * `dispatch_report` 的 400 字上限。字数上限本身在 `reports-tool.test.ts` 里单独测，
+ * 这里要的是「大包照常发布」，被字数拦下就测不到总线了。
+ */
 describe('大报告与总线错误', () => {
   it('1 MiB 以内的长报告照常 publish，不退回直写', async () => {
     const dbFile = tempDb()
     const events = fakeEvents(dbFile)
-    const host = mount(dbFile, events)
+    const host = mount(dbFile, events, { reportMaxChars: 0 })
     const opened = (await host.call('dispatch_open', { goal: 'g', brief: 'b' })) as { id: string }
     await host.settled()
 
@@ -270,7 +275,7 @@ describe('大报告与总线错误', () => {
   it('超 1 MiB 抛 EV-002，这一条退成直写，票投影和报告都不丢', async () => {
     const dbFile = tempDb()
     const events = fakeEvents(dbFile)
-    const host = mount(dbFile, events)
+    const host = mount(dbFile, events, { reportMaxChars: 0 })
     const opened = (await host.call('dispatch_open', { goal: 'g', brief: 'b' })) as { id: string }
     await host.settled()
     const before = rows(dbFile).length

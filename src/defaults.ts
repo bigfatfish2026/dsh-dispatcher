@@ -22,6 +22,24 @@ export const DEFAULT_STORE_FILE = ''
 /** 票面 brief 的默认列宽：一个汉字占两列，34 列 = 17 个汉字（小屏实测）。 */
 export const BRIEF_MAX_COLUMNS = 34
 
+/**
+ * 一份 `dispatch_report` 正文最多多少字，默认 400；0 = 不限。
+ *
+ * 口径按 Unicode 码点（`Array.from(text).length`），跟 `publish.ts` 截 plan、
+ * `revert.ts` 量 howto 是同一把尺子：中文一个字算 1，空白、标点、换行也各算 1，
+ * emoji 这类代理对算 1。不按 `String.length`（那是 UTF-16 码元，emoji 会算 2），
+ * 也不按字节（中文 3 字节，写 400 字会被判成 1200）。
+ *
+ * 只管工具写入：`desk.report` 落库那一层不拦，auto 报告（`desk.ts` 收工兜底把最后
+ * 一段输出记成报告）不受这条约束，旧报告也不追溯。
+ *
+ * 400 的依据：报告是给主会话看的摘要，不是文档。本机历史长报告动辄两三万字
+ * （`tests/reports-tool.test.ts` 里那份 25980 字的真报告），全塞进票里既没人读完，
+ * 又把「一句话结论」埋掉；400 字够写「改了哪几个文件、验了什么、剩什么」三行加边界。
+ * 真要留档的长证据落文件（一次性放 /tmp，要留的进仓库 plans/ 或 docs/），报告里写路径。
+ */
+export const REPORT_MAX_CHARS = 400
+
 /** 巡检三档：waiting 12 分钟、blocked 60 分钟提醒一次；running 默认不催。 */
 export const WAITING_MINUTES = 12
 export const BLOCKED_MINUTES = 60
