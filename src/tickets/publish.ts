@@ -358,7 +358,7 @@ export function buildPrompt(input: PromptInput): string {
   if (round === 'task') lines.push('只动声明里写过的资源，声明之外的东西一律别碰。')
   // 执行轮（含降级轮）收尾要把实际动过的文件报回来，关票时才对得上声明；
   // 探路轮只交声明，不提这个工具。
-  if (round !== 'probe') lines.push('干完顺手用 dispatch_touch 报一下你实际碰过哪些文件。')
+  if (round !== 'probe') lines.push('干完顺手用 dispatch_touch 报一下你实际写过/编辑过的文件；只读路径写进 intent.reads。')
   return lines.join('\n')
 }
 

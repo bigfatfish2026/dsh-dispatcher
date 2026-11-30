@@ -93,7 +93,7 @@ describe('buildPrompt：三套任务书', () => {
     expect(prompt).toContain('票的状态只有主会话能改：你手上只有 dispatch_report 这一个票工具，别自己标完成、别自己挂起。')
     expect(prompt).toContain('只动声明里写过的资源，声明之外的东西一律别碰。')
     // 收尾自报在最后一句：执行轮干完要报实际碰过的文件，关票时对账。
-    expect(prompt.trimEnd().endsWith('干完顺手用 dispatch_touch 报一下你实际碰过哪些文件。')).toBe(true)
+    expect(prompt.trimEnd().endsWith('干完顺手用 dispatch_touch 报一下你实际写过/编辑过的文件；只读路径写进 intent.reads。')).toBe(true)
   })
 
   it('执行轮没有声明时明说，不装成有', () => {

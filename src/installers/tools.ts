@@ -655,7 +655,7 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
       paths: {
         type: 'array',
         description:
-          'Files you actually wrote or edited this round that the ticket intent did not declare. Absolute paths (a file: prefix is also accepted); duplicates are merged; at most 50 per call. They are added to intent.writes before the report is recorded. Optional.',
+          'Files you actually wrote or edited this round that the ticket intent did not declare. Read-only paths go in intent.reads, not in paths. Absolute paths (a file: prefix is also accepted); duplicates are merged; at most 50 per call. They are added to intent.writes before the report is recorded. Optional.',
         items: { type: 'string' },
       },
     },
@@ -864,7 +864,7 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
         type: 'array',
         required: true,
         description:
-          'Absolute file paths you actually wrote or edited (a file: prefix is also accepted). Directories and other resource prefixes are passed through.',
+          'Absolute file paths you actually wrote or edited (a file: prefix is also accepted). Read-only paths go in intent.reads, not in paths. Directories and other resource prefixes are passed through.',
         items: { type: 'string' },
       },
     },
