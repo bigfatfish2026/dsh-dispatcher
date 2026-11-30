@@ -58,11 +58,17 @@ describe('Config 缺省值', () => {
     expect(config.defaultPreset).toBe('')
   })
 
-  it('presetStrategy 默认 llm，超时 8 秒：选档失败也不许卡住开票', () => {
+  it('presetStrategy 默认 llm，超时 30 秒：选档失败也不许卡住开票', () => {
     expect(config.presetStrategy).toBe('llm')
-    expect(config.classifyTimeoutMs).toBe(8000)
-    expect(config.classifyModel).toBe('deepseek/deepseek-flash')
-    expect(config.classifyEffort).toBe('off')
+    expect(config.classifyTimeoutMs).toBe(30000)
+    expect(config.classifyModel).toBe('magpie/group/ds')
+    expect(config.classifyEffort).toBe('low')
+  })
+
+  it('命令判定超时 20 秒：group/ds 在 effort=low 下光 reasoning 就要 8 秒', () => {
+    expect(config.commandHintTimeoutMs).toBe(20000)
+    // 比选档短一档：晚到确实不如按关键词表先派，但不能短到必撞墙。
+    expect(config.commandHintTimeoutMs).toBeLessThan(config.classifyTimeoutMs)
   })
 
   it('配了 extraRouterTools 和 defaultPreset 就原样读进来', () => {

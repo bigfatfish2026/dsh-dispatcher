@@ -72,9 +72,20 @@ export const FRESH_MINUTES = 2
 /** 同会话同目标同目录在这个窗口内重复开票，回原票。 */
 export const REPEAT_WINDOW_MINUTES = 10
 
-/** 巡检周期与分类器超时（毫秒）。 */
+/** 巡检周期（毫秒）。 */
 export const SWEEP_MS = 10_000
-export const CLASSIFY_TIMEOUT_MS = 8_000
+
+/**
+ * 选档超时（毫秒）。
+ *
+ * 取值依据 2026-11-25 08:27 重启后的实测：`magpie/group/ds` 在 effort=low 下光 reasoning
+ * 就吃满 8000ms 被 abort（journal `分类器失败（magpie/group/ds，8005ms）：模型报错：
+ * Request was aborted`；usage.jsonl 对应那条 status=499 in=0 out=0 ms=7994）；换路由之前
+ * 用 ustb-sal 时同一形状（08:20:51 也是 8005ms），所以病根不是哪条路由，是 8000 本身不够。
+ * 主会话自己的同类请求在 2–33 秒之间，慢是常态。取 30 秒：盖住实测 8 秒 reasoning 的
+ * 三倍余量、也盖住同类请求上沿 33 秒的绝大部分；到点照样回落默认档，开票不被卡住。
+ */
+export const CLASSIFY_TIMEOUT_MS = 30_000
 
 /**
  * 报告聚合提醒的窗口（秒）：每这么多秒把「交完活、变 waiting、报告还没被主会话
@@ -93,23 +104,47 @@ export const REPORT_DIGEST_SUMMARY_COLUMNS = 40
 /**
  * 命令判定的短超时与默认模型。
  *
- * 这个判定只为一句话 yes/no，比选档更不该等：晚到 4 秒还没回话，按关键词表先
- * 派出去更划算。模型跟选档同一个 flash 档，不另开重模型的钱。
+ * 这个判定只为一句话 yes/no，按理比选档更不该等：晚到几秒还没回话，按关键词表先
+ * 派出去更划算。但 2026-11-25 08:27 实测坐实：`magpie/group/ds` 在 effort=low 下
+ * reasoning 就要吃满 8 秒（选档那边 8005ms 被 abort），yes/no 一样要等推理，4000
+ * 必撞墙——而撞墙只会静默退回关键词表，等于这条判定没接。所以取 20 秒：比选档
+ * 的 30 秒短一档（晚到确实不如按词表派），又留出实测 8 秒 reasoning 的一倍半余量。
+ * 模型跟选档同一个 flash 档，不另开重模型的钱。
+ *
+ * `provider/model` 按第一个斜杠切（`parseModelRoute`），所以斜杠前那段必须是**宿主
+ * 注册的 provider id**，不是网关那边的 model 前缀。早先写 `deepseek/deepseek-flash`，
+ * 宿主只注册了 magpie / magpie-grp / magpie-responses / magpie-anthropic / ollama /
+ * hunyuan，`deepseek` 是 magpie 底下的 model 前缀不是 provider——每次 3ms 就
+ * `no adapter registered for provider "deepseek"`，判定从没真跑过，一直静默退回词表。
+ *
+ * 走 `magpie/group/ds`（大肥鱼专爱ds 那个路由组）：主人 2026-11-25 01:00 定的统一入口，
+ * 分类器、主会话、子会话都吃同一个网关路由，不再分散到 ustb-sal 这类单家上游。
+ * 这个组是多个上层应用共用的入口（dsh、dsh-ego、memory、compaction 都调它），
+ * 2026-11-19 出过 opencode-go 并发超限 429 的大回退——所以命令判定失败必须有兜底，
+ * 退回关键词表不吭声可以，但不能静默到没人知道它压根没跑过。
+ *
+ * effort 必须是这条路由 `reasoningEfforts` 里声明过的 id（dsh-llm 按声明校验、不做
+ * 别名，`UNSUPPORTED_REASONING_EFFORT`）。group/ds 那条只声明 low/high/max，没有 off
+ * （profile 里 magpie 段 group/ds 的 reasoningEfforts），所以取最低档 low；写成 off
+ * 跟早先的 provider 拼错一样，一调就失败、不吭声退回词表。
  */
-export const COMMAND_HINT_TIMEOUT_MS = 4_000
-export const COMMAND_HINT_MODEL = 'deepseek/deepseek-flash'
-export const COMMAND_HINT_EFFORT = 'off'
+export const COMMAND_HINT_TIMEOUT_MS = 20_000
+export const COMMAND_HINT_MODEL = 'magpie/group/ds'
+export const COMMAND_HINT_EFFORT = 'low'
 
 /**
- * 命令判定的第三层：本机 decision 桥（方案 backlog-bl-mwiwuevq-176f 的 D2）。
+ * 命令判定的第二层：本机 decision 模型（方案 backlog-bl-mwiwuevq-176f 的 D2）。
  *
- * 只在模型判不出结论时问一次；超时上限 2000ms（方案 §1 写死），晚到就按关键词表
- * 先派。模型、地址、置信度门槛都只在这里写一份，schema 默认值从这里取。
+ * 强信号之后、大模型之前问一次；置信度过门槛就采信，低置信 / 超时 2000ms 才落到
+ * 大模型。地址走 magpie 网关的 /v1/systemone（2026-11-25 从 3427 那个独立桥换过来）：
+ * /v1/models 里没有 gemini-decision-1，dsh 登记不了 `magpie/xxx` 路由，所以这里自己拼
+ * baseUrl，只到 host:port，路径由客户端补。模型、地址、门槛都只在这里写一份，
+ * schema 默认值从这里取。
  */
-export const GEMINI_DECISION_BASE_URL = 'http://127.0.0.1:3427'
+export const GEMINI_DECISION_BASE_URL = 'http://127.0.0.1:3425'
 export const GEMINI_DECISION_MODEL = 'gemini-decision-1'
 export const GEMINI_DECISION_TIMEOUT_MS = 2_000
-/** 判「要执行命令」的概率到这条线才替代词表；低于它仍走关键词兜底。 */
+/** 判「要执行命令」的概率到这条线才采信；低于它落到大模型。 */
 export const GEMINI_DECISION_MIN_CONFIDENCE = 0.85
 
 /** 撤回审计：往回扫 3 天，两次审计最小间隔 1 小时。 */

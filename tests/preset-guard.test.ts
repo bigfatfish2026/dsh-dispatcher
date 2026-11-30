@@ -207,6 +207,43 @@ describe('选档守卫：三条规则', () => {
     }
   })
 
+  it('rule2：t7 有 bash 之后不再被驳回（出方案档不用档名豁免）', async () => {
+    const T7_WITH_BASH = allow('read', 'grep', 'write', 'bash', 'dispatch_report')
+    const candidates = [...PRESETS, 't7']
+    const cases: Array<[string, boolean | undefined]> = [
+      ['翻日志和会话记录，给一份能照着敲的改造方案', true],
+      ['看看要不要上某个库，给方案', undefined],
+      ['查一下日志，判成不用命令', false],
+    ]
+    for (const [goal, needsCommand] of cases) {
+      const rejection = await checkPresetChoice({
+        ...base,
+        preset: 't7',
+        goal,
+        candidates,
+        allowedPresets: candidates,
+        ...(needsCommand === undefined ? {} : { needsCommand }),
+        toolsOf: toolsOfFrom({ t0: T0_SMALL, t1: T1_FULL, t2: T2_READ_ONLY, t7: T7_WITH_BASH }),
+      })
+      expect(rejection).toBeUndefined()
+    }
+  })
+
+  it('rule2：没给 bash 的 t7 仍按老规矩驳回（豁免只来自工具面，不是档名）', async () => {
+    const T7_NO_BASH = allow('read', 'grep', 'write', 'dispatch_report')
+    const candidates = [...PRESETS, 't7']
+    const rejection = await checkPresetChoice({
+      ...base,
+      preset: 't7',
+      goal: 'grep 一下原始会话里的报错，再出方案',
+      candidates,
+      allowedPresets: candidates,
+      toolsOf: toolsOfFrom({ t0: T0_SMALL, t1: T1_FULL, t2: T2_READ_ONLY, t7: T7_NO_BASH }),
+    })
+    expect(rejection?.rule).toBe('needs-command-no-bash')
+    expect(rejection?.matchedKeyword).toBe('grep')
+  })
+
   it('rule2：三条负例（读 README / 查记忆 / 网页搜索）false 时放行', async () => {
     const goals = ['读一下 README，写三句摘要', '查一下记忆里使用方喜欢什么', '上网查一下下周天气']
     for (const goal of goals) {

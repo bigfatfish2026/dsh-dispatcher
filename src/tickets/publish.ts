@@ -104,6 +104,8 @@ export interface DecideInput {
   /** 发起这张票的会话（分类调用记在它名下）。 */
   sessionId?: string
   classifyTimeoutMs: number
+  /** 命令判定最多等多久；不传就跟选档同一个预算。 */
+  commandHintTimeoutMs?: number
   clock: Clock
   warn?: (message: string) => void
 }
@@ -140,11 +142,17 @@ function withTimeout<T>(work: Promise<T>, ms: number, clock: Clock): Promise<T> 
 }
 
 /**
- * 定完档再问一次「这活要不要真跑命令」，把结论挂到 decision 上。
+ * 问一次「这活要不要真跑命令」，把结论挂到 decision 上。
  *
- * 一次开票只判一次：守卫（`checkPresetChoice`）拿到的是这个布尔值，不自己再算
- * 关键词，两处口径不会分叉。判定器没接、没结论、抛错，都退回「不碰这个字段」，
- * 交给守卫的关键词兜底——fail-closed 那一层始终在。
+ * 一次开票只判一次，而且要在选档**之前**判：守卫（`checkPresetChoice`）拿到的是这个
+ * 布尔值，选档失败、超时、落回默认档都不该让它丢掉——早先它挂在 `decidePreset` 尾部，
+ * 分类器一抛错就只剩 `fallback`，命令判定等于没跑（2026-11-25 t-mwve7aez）。
+ *
+ * 超时用命令判定自己的预算（`commandHintTimeoutMs`）：它跟选档是两条独立的路由请求，
+ * 借选档那份预算的话，模型慢一点就两个一起被掐断。
+ *
+ * 判定器没接、没结论、抛错，都退回「不碰这个字段」，交给守卫的关键词兜底——那一层
+ * 永远在最底下；判定器自己（`classifyNeedsCommand`）失败时也退回关键词表并 warn 一行。
  */
 async function judgeNeedsCommand(decision: PresetDecision, input: DecideInput): Promise<PresetDecision> {
   if (!input.judgeCommand) return decision
@@ -154,12 +162,9 @@ async function judgeNeedsCommand(decision: PresetDecision, input: DecideInput): 
     brief: input.brief,
     ...(input.dir ? { dir: input.dir } : {}),
   }
+  const timeoutMs = input.commandHintTimeoutMs ?? input.classifyTimeoutMs
   try {
-    const verdict = await withTimeout(
-      Promise.resolve(input.judgeCommand(wanted)),
-      input.classifyTimeoutMs,
-      input.clock,
-    )
+    const verdict = await withTimeout(Promise.resolve(input.judgeCommand(wanted)), timeoutMs, input.clock)
     if (!verdict) return decision
     return { ...decision, needsCommand: verdict.needsCommand, commandVerdict: verdict }
   } catch (error) {
@@ -183,8 +188,13 @@ export async function decidePreset(input: DecideInput): Promise<PresetDecision> 
     return { preset: id, source, ...(why ? { why } : {}) }
   }
 
-  /** 分类器那条路：失败、给错名字、给空，都落回 fallback，不自己猜。 */
-  const pickByLlm = async (fallback: PresetDecision): Promise<PresetDecision> => {
+  /**
+   * 分类器那条路：失败、给错名字、给空都返回 undefined，由调用方接住。
+   *
+   * 这里不再自己拼 fallback：兜底那个 decision 已经带着命令判定的结论，用这里的
+   * 一份裸 fallback 顶掉它，命令判定就白跑了（2026-11-25 t-mwve7aez）。
+   */
+  const pickByLlm = async (fallbackId: string): Promise<PresetDecision | undefined> => {
     let choice: ClassifyChoice | string | undefined
     try {
       choice = await withTimeout(
@@ -199,47 +209,66 @@ export async function decidePreset(input: DecideInput): Promise<PresetDecision> 
         input.clock,
       )
     } catch (error) {
-      warn(`分类器没给出结论，用默认档 ${fallback.preset}：${messageOf(error)}`)
-      return fallback
+      warn(`[dispatcher] 分类器没给出结论，用默认档 ${fallbackId}：${messageOf(error)}`)
+      return undefined
     }
 
     const picked = typeof choice === 'string' ? choice : choice?.preset
     const why = typeof choice === 'string' ? undefined : choice?.why
-    if (!picked) return fallback
+    if (!picked) return undefined
     if (!known.has(picked)) {
       // 分类器不是人：它写错名字不该让开票失败，但也不能就这么信。
-      warn(`分类器给了不存在的档 ${picked}，用默认档 ${fallback.preset}`)
-      return { ...fallback, why: `分类器给了不存在的档 ${picked}` }
+      warn(`[dispatcher] 分类器给了不存在的档 ${picked}，用默认档 ${fallbackId}`)
+      return { preset: picked, source: 'llm', why: `分类器给了不存在的档 ${picked}` }
     }
     return {
       preset: picked,
       source: 'llm',
       ...(why ? { why } : {}),
+      // 分类器自己给的第三行只在没接命令判定时才落地（见下面 withVerdict）。
       ...(typeof choice === 'object' && choice?.needsCommand !== undefined
         ? { needsCommand: choice.needsCommand }
         : {}),
     }
   }
 
-  let decision: PresetDecision
-  if (input.requestPreset) {
-    decision = named(input.requestPreset, 'router', '主会话点名的档')
-  } else {
-    const fallbackId = input.defaultPreset?.trim() || input.presets.defaultId?.() || ''
-    if (!fallbackId) throw new Error('没有可用档位：配置里没写 defaultPreset，注册表也没给默认档')
-    // 默认档配错是配置事故，早点炸比每张票静默乱派强。
-    const fallback = named(fallbackId, 'fallback', '配置的默认档')
-    decision = fallback
-    if (input.strategy === 'llm' && input.classify) {
-      // 主会话挂的档优先于分类器：它自己说了算。
-      decision =
-        input.routerPreset && known.has(input.routerPreset)
-          ? { preset: input.routerPreset, source: 'router', why: '主会话当前挂的档' }
-          : await pickByLlm(fallback)
+  /** 换档但保住命令判定的结论；分类器没表态时以判定器为准。 */
+  const withVerdict = (decision: PresetDecision, judged: PresetDecision): PresetDecision => {
+    // 没接判定器：分类器的第三行就是唯一的口径，不动它。
+    if (!input.judgeCommand) return decision
+    const { needsCommand: _classifierSays, ...rest } = decision
+    return {
+      ...rest,
+      ...(judged.needsCommand !== undefined ? { needsCommand: judged.needsCommand } : {}),
+      ...(judged.commandVerdict ? { commandVerdict: judged.commandVerdict } : {}),
     }
   }
 
-  return judgeNeedsCommand(decision, input)
+  // 主会话点名的档不需要分类器，命令判定照样要跑：守卫按这个布尔值 fail-closed。
+  if (input.requestPreset) return judgeNeedsCommand(named(input.requestPreset, 'router', '主会话点名的档'), input)
+
+  const fallbackId = input.defaultPreset?.trim() || input.presets.defaultId?.() || ''
+  if (!fallbackId) throw new Error('没有可用档位：配置里没写 defaultPreset，注册表也没给默认档')
+  // 默认档配错是配置事故，早点炸比每张票静默乱派强。
+  const fallback = named(fallbackId, 'fallback', '配置的默认档')
+
+  // 先判命令，再选档：同一个活只判一次，分类器成不成都不影响这个布尔值落地。
+  const judged = await judgeNeedsCommand(fallback, input)
+  // 这一轮落到默认档：原因写进 why，命令判定的结论整份留着。
+  const landOnFallback = (why: string): PresetDecision => ({ ...judged, why })
+
+  if (input.strategy !== 'llm' || !input.classify) return judged
+  // 主会话挂的档优先于分类器：它自己说了算。
+  if (input.routerPreset && known.has(input.routerPreset)) {
+    return withVerdict({ ...judged, preset: input.routerPreset, source: 'router', why: '主会话当前挂的档' }, judged)
+  }
+  const picked = await pickByLlm(fallback.preset)
+  if (!picked) return landOnFallback('配置的默认档')
+  if (picked.source === 'llm' && !known.has(picked.preset)) {
+    // 名字不认得上一次已经 warn 过，这里只把它换成默认档、留着原因。
+    return landOnFallback(picked.why ?? `分类器给了不存在的档 ${picked.preset}`)
+  }
+  return withVerdict(picked, judged)
 }
 
 /** 一行摘要：空的不许进日志，长了按当前上限截。 */

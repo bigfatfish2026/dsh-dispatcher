@@ -35,9 +35,9 @@ export type NeedsCommandSource =
   | 'strong'
   /** 模型给的结论。 */
   | 'llm'
-  /** 模型不中用，退回关键词表（命中即 yes）。 */
+  /** 模型没结论，退回关键词表（命中即 yes）。 */
   | 'keyword'
-  /** 模型没结论，本机 decision 桥给出高置信 yes（D2 第三层）。 */
+  /** 本机 decision 桥给出高置信结论（D2 第二层）。 */
   | 'gemini'
 
 export interface NeedsCommandVerdict {
@@ -59,17 +59,22 @@ export interface CommandJudgeDeps {
   timeoutMs: number
   /** 兜底词表；缺省用 `DEFAULT_COMMAND_KEYWORDS`。 */
   keywords?: readonly string[]
+  /**
+   * 回答最多多少 token。**缺省不传**：由上游按自己的规则收。理由同 classify.ts——
+   * 早先这条写死 20，而思考 token 也算在里面，被吃满后 finish=max-tokens、
+   * 一行 NEEDS_COMMAND 都没有，判定永远退回词表（2026-11-24 t-mwuus0y2 记的 B）。
+   */
   maxOutputTokens?: number
   warn?: (message: string) => void
   /**
-   * 第三层：本机 gemini-decision 桥（方案 D2）。不传 / 开关关着 = 走老路，
-   * 一次请求都不发。只在模型判不出结论时问一次，强信号与模型结论都不经过它。
+   * 第二层：本机 gemini-decision 桥（方案 D2）。不传 / 开关关着 = 跳过这一层，
+   * 一次请求都不发。强信号之后先问它，高置信就采信；低置信 / 超时 / 报错才落到模型。
    */
   decide?: GeminiDecision
 }
 
-/** 一行 yes/no 的输出上限；给多了纯浪费。 */
-const DEFAULT_MAX_OUTPUT_TOKENS = 20
+/** 日志前缀：失败、截断都从这一句起，进 logger 也进 stderr（src/index.ts 的 STDERR_MARKERS）。 */
+export const COMMAND_JUDGE_LOG = '[dispatcher] 命令判定'
 
 /** 日志里的置信度只留三位小数：够看趋势，也不把上游浮点原文抄进日志。 */
 function fixed3(value: number | undefined): string {
@@ -93,11 +98,11 @@ function bridgeState(input: NeedsCommandInput): string {
 }
 
 /**
- * D2 第三层：模型判不出结论时，问一次本机桥「这活要不要真的执行命令」。
+ * D2 第二层：强信号没命中时，先问一次本机桥「这活要不要真的执行命令」。
  *
- * 采纳条件写死：桥判 yes 且 confidence ≥ cfg.minConfidence 才替代关键词表；
- * 桥判 no、置信度不够、超时、校验不过，一律回 undefined，调用方照旧走词表。
- * 顺序写死：先跑完模型那条路，失败之后才问桥。
+ * 采纳条件写死：桥给出结论（yes 或 no）且 confidence ≥ cfg.minConfidence 就采信，
+ * 置信度不够、超时、校验不过，一律回 undefined，调用方接着问模型。
+ * 顺序写死：强信号之后、模型之前；桥有结论就不花模型那次调用。
  */
 async function adviseNeedsCommand(
   input: NeedsCommandInput,
@@ -121,14 +126,17 @@ async function adviseNeedsCommand(
     )
     return undefined
   }
-  const taken = result.choice === 'yes' && Number(result.confidence) >= decide.cfg.minConfidence
+  const taken = Number(result.confidence) >= decide.cfg.minConfidence
   deps.warn?.(
     `gemini:call site=dispatcher.command choice=${result.choice} conf=${fixed3(result.confidence)} ms=${result.ms}`,
   )
   deps.warn?.(
-    `gemini:use site=dispatcher.command taken=${taken ? 1 : 0} why=${taken ? 'advice_yes' : 'rule_wins'} conf=${fixed3(result.confidence)}`,
+    `gemini:use site=dispatcher.command taken=${taken ? 1 : 0} why=${taken ? `advice_${result.choice}` : 'below_threshold'} conf=${fixed3(result.confidence)}`,
   )
-  return taken ? { needsCommand: true, source: 'gemini' } : undefined
+  if (!taken) return undefined
+  return result.choice === 'yes'
+    ? { needsCommand: true, source: 'gemini' }
+    : { needsCommand: false, source: 'gemini' }
 }
 
 /**
@@ -190,7 +198,7 @@ async function askModel(input: NeedsCommandInput, deps: CommandJudgeDeps): Promi
       {
         ...route,
         ...(effort ? { reasoningEffort: effort } : {}),
-        maxTokens: deps.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
+        ...(deps.maxOutputTokens === undefined ? {} : { maxTokens: deps.maxOutputTokens }),
       },
       scoped.signal,
     )
@@ -206,10 +214,12 @@ async function askModel(input: NeedsCommandInput, deps: CommandJudgeDeps): Promi
       signal: scoped.signal,
     }
     let text = ''
+    let finish: string | undefined
     for await (const chunk of call.stream(options) as AsyncIterable<LlmStreamChunk>) {
       if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
       if (chunk?.type === 'finish') {
         const kind = chunk.reason?.kind
+        finish = kind
         if (kind === 'error' || kind === 'aborted') {
           throw new Error(`模型报错：${chunk.reason?.failure?.message ?? kind}`)
         }
@@ -218,6 +228,13 @@ async function askModel(input: NeedsCommandInput, deps: CommandJudgeDeps): Promi
     // 被时限掐断时流会正常结束、一个字都没有：报超时，别误报「没给出那一行」。
     if (scoped.signal.aborted) {
       throw (scoped.signal.reason as Error | undefined) ?? new TimeoutReason(deps.timeoutMs)
+    }
+    // 截断要单独说一句：不然日志里只剩「没给出 NEEDS_COMMAND 行」，看不出是被上限收住的。
+    if (finish === 'max-tokens') {
+      deps.warn?.(
+        `${COMMAND_JUDGE_LOG}输出被截断（${route.model}，` +
+          `${deps.maxOutputTokens === undefined ? '未设上限' : `上限 ${deps.maxOutputTokens}`}，${text.length} 字）`,
+      )
     }
     const verdict = parseNeedsCommandLine(text)
     if (verdict === undefined) {
@@ -238,8 +255,16 @@ async function askModel(input: NeedsCommandInput, deps: CommandJudgeDeps): Promi
  * `commandHint` 的异步替代：这张票要不要真的执行命令。
  *
  * 永远返回结论，不抛：调用方拿到的是「要 / 不要」加一个来源，守卫按这个布尔值
- * fail-closed。强信号 > 模型 > 关键词兜底，三段都在这个函数里定死，别在接线层
- * 再拼一遍。
+ * fail-closed。四段都在这个函数里按顺序定死，别在接线层再拼一遍：
+ *
+ *   1. 强信号：任务书自己写明要跑命令，直接 yes，谁都不问；
+ *   2. 本机 decision 桥（`geminiDecision`，开关开着才进）：置信度过门槛就采信，
+ *      yes/no 都算数，模型那次调用省掉；
+ *   3. 大模型（`askModel`）：桥没开、没给结论、置信度不够、超时、报错才轮到它；
+ *   4. 关键词表：模型也失败才落底。模型判 no 但任务书命中命令类词时以任务书为准。
+ *
+ * 2026-11-25 t-mwvek2ds：主人要「decision 不该是兜底，应该优先用 decision」，
+ * 第 2、3 层就这么调过来了；改动前是模型先跑、桥只接在模型失败分支里。
  */
 export async function classifyNeedsCommand(
   input: NeedsCommandInput,
@@ -247,30 +272,47 @@ export async function classifyNeedsCommand(
 ): Promise<NeedsCommandVerdict> {
   const warn = deps.warn ?? (() => {})
   const keywords = deps.keywords ?? DEFAULT_COMMAND_KEYWORDS
-
-  // 强信号：任务书自己写明要跑命令，直接 yes，不花调用。
-  const declared = commandHint(input.goal, STRONG_COMMAND_SIGNALS)
-  if (declared) return { needsCommand: true, source: 'strong', matchedKeyword: declared }
-
   const startedAt = Date.now()
+
+  // 第一层：强信号，任务书自己写明要跑命令，直接 yes，不花调用。
+  const declared = commandHint(input.goal, STRONG_COMMAND_SIGNALS)
+  if (declared) {
+    warn(`${COMMAND_JUDGE_LOG}完成（0ms）：needsCommand=yes source=strong keyword=${declared}`)
+    return { needsCommand: true, source: 'strong', matchedKeyword: declared }
+  }
+
+  // 第二层（D2）：先问本机桥；开关关着时连这一步都不进，也不打日志。
+  const advice = await adviseNeedsCommand(input, deps)
+  if (advice) {
+    warn(
+      `${COMMAND_JUDGE_LOG}完成（${Date.now() - startedAt}ms）：` +
+        `needsCommand=${advice.needsCommand ? 'yes' : 'no'} source=gemini`,
+    )
+    return advice
+  }
+
+  // 第三层：大模型。每张活只在这条路上问一次。
   try {
     const verdict = await askModel(input, deps)
+    // 成功也要留一行：这条日志是「判定到底跑没跑」的唯一凭据。不落脚的话，成功路径
+    // 一条日志都没有，重启后 grep 不到就只能猜是没跑还是跑成了——2026-11-25
+    // t-mwve7aez 就是这么误判的。
+    warn(
+      `${COMMAND_JUDGE_LOG}完成（${deps.model}，${Date.now() - startedAt}ms）：` +
+        `needsCommand=${verdict ? 'yes' : 'no'} source=llm`,
+    )
     if (verdict) return { needsCommand: true, source: 'llm' }
     // 模型说不用，任务书里却明摆着命令类词：以任务书为准，不让模型把它否掉。
     const hit = commandHint(input.goal, keywords)
     if (hit) return { needsCommand: true, source: 'keyword', matchedKeyword: hit }
     return { needsCommand: false, source: 'llm' }
   } catch (error) {
-    // 第三层（D2）：模型没结论时才问本机桥；开关关着时连这一步都不进。
-    const advice = await adviseNeedsCommand(input, deps)
+    // 第四层：关键词表兜底。
     const hit = commandHint(input.goal, keywords)
     warn(
-      `[dispatcher] 命令判定失败（${deps.model}，${Date.now() - startedAt}ms）：${messageOf(error)}；` +
-        (advice
-          ? 'decision 桥判要执行命令，按桥的结论走'
-          : `退回关键词表${hit ? `，命中「${hit}」` : '，没命中'}`),
+      `${COMMAND_JUDGE_LOG}失败（${deps.model}，${Date.now() - startedAt}ms）：${messageOf(error)}；` +
+        `退回关键词表${hit ? `，命中「${hit}」` : '，没命中'}`,
     )
-    if (advice) return advice
     return {
       needsCommand: hit !== undefined,
       source: 'keyword',

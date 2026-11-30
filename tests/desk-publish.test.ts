@@ -107,6 +107,75 @@ describe('开票：定档', () => {
   })
 })
 
+describe('开票：命令判定不跟着分类器成败走', () => {
+  /** 记账用的判定器：数调用次数，答案固定。 */
+  const countingJudge = (verdict: { needsCommand: boolean; source: 'llm' }) => {
+    const calls: string[] = []
+    const judge = async (input: { goal: string }) => {
+      calls.push(input.goal)
+      return verdict
+    }
+    return { calls, judge }
+  }
+
+  it('分类器超时回落默认档：命令判定照样跑一次，结论跟着落地', async () => {
+    const { calls, judge } = countingJudge({ needsCommand: false, source: 'llm' })
+    const h = makeDesk({
+      classify: fakeClassifier('hang'),
+      judgeCommand: judge,
+      config: { defaultPreset: 't1', classifyTimeoutMs: 8000 },
+    })
+    const pending = h.desk.open(INTENT, h.main)
+    await tick()
+    h.clock.advance(8000)
+    const receipt = await pending
+    expect(receipt.preset).toBe('t1')
+    expect(receipt.presetSource).toBe('fallback')
+    expect(calls).toHaveLength(1)
+    expect(h.warnings.join()).toContain('分类器没给出结论')
+  })
+
+  it('分类器抛错回落默认档：命令判定照样跑一次', async () => {
+    const { calls, judge } = countingJudge({ needsCommand: false, source: 'llm' })
+    const h = makeDesk({ classify: fakeClassifier(new Error('模型挂了')), judgeCommand: judge })
+    await h.desk.open(INTENT, h.main)
+    expect(calls).toHaveLength(1)
+    expect(h.warnings.join()).toContain('模型挂了')
+  })
+
+  it('主会话挂了档：不调分类器，命令判定也只判一次', async () => {
+    const { calls, judge } = countingJudge({ needsCommand: true, source: 'llm' })
+    const classify = fakeClassifier('t2')
+    const h = makeDesk({ classify, routerPreset: 't2', judgeCommand: judge })
+    const receipt = await h.desk.open(INTENT, h.main)
+    // 开票这一步本就不吃主会话挂的档（desk.ts 里那一段注释），分类器照跑一次。
+    expect(receipt.preset).toBe('t2')
+    expect(receipt.presetSource).toBe('llm')
+    expect(classify.calls).toBe(1)
+    expect(calls).toHaveLength(1)
+  })
+
+  it('命令判定用自己的预算，不等选档那份超时', async () => {
+    let settled = 0
+    const h = makeDesk({
+      classify: fakeClassifier('t2'),
+      judgeCommand: () =>
+        new Promise(() => {
+          settled += 1
+        }),
+      config: { defaultPreset: 't1', classifyTimeoutMs: 30_000, commandHintTimeoutMs: 5000 },
+    })
+    const pending = h.desk.open(INTENT, h.main)
+    await tick()
+    // 选档的 30 秒还没到，命令判定的 5 秒已经到点：只掐后者。
+    h.clock.advance(5000)
+    const receipt = await pending
+    expect(receipt.preset).toBe('t2')
+    expect(settled).toBe(1)
+    expect(h.warnings.join()).toContain('命令判定没给结论')
+  })
+})
+
 describe('开票：发布与补偿', () => {
   it('先 published 再 spawned，两行的 at 都是同一次时钟', async () => {
     const h = makeDesk()

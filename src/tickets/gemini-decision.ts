@@ -1,8 +1,8 @@
 /**
  * gemini-decision 薄客户端（方案 backlog-bl-mwiwuevq-176f 第 3a 节，本仓只服务 D2）。
  *
- * 干什么：把「一道 choice 题」发给本机桥（默认 http://127.0.0.1:3427/systemone），
- * 拿回 choice + probabilities + confidence。桥不校验、不重试、只透传
+ * 干什么：把「一道 choice 题」发给本机 decision 模型（默认 http://127.0.0.1:3425/v1/systemone，
+ * magpie 网关），拿回 choice + probabilities + confidence。网关不校验、不重试、只透传
  * （~/fatfish/tools/gemini-decision-bridge/index.mjs:130-152），
  * 所以六项校验必须落在这里，任何一项不过就整条请求算失败，调用方回原分支。
  *
@@ -21,13 +21,14 @@
  *   - 不读 key：桥在本机 127.0.0.1，鉴权在 systemd 的 EnvironmentFile 里，插件不碰。
  */
 
-const DECIDE_PATH = '/systemone'
+/** 2026-11-25 起地址指向 magpie 网关（127.0.0.1:3425）：模型在网关里只认 systemone 这一条路。 */
+const DECIDE_PATH = '/v1/systemone'
 /** Σp 与 confidence 的容差（实测桥回 0.99999997 / 1.0000000001 都见过）。 */
 const SUM_TOLERANCE = 1e-6
 
 /** 默认值只在这里写一份，schema 在 src/config.ts 的 geminiDecision 段。 */
 const DEFAULTS = {
-  baseUrl: 'http://127.0.0.1:3427',
+  baseUrl: 'http://127.0.0.1:3425',
   model: 'gemini-decision-1',
   timeoutMs: 2000,
   minConfidence: 0.85,

@@ -1,14 +1,15 @@
 /**
- * D2：命令判定的第三层（gemini-decision 桥）。
+ * D2：命令判定的第二层（gemini-decision，走 magpie 网关的 /v1/systemone）。
  *
  * 盯三件事：
  *   1. 客户端六项校验：HTTP 2xx / answers 形状 / 候选 / prob 键集合 / Σp / confidence 一致；
  *      任何一项不过都返回 ok:false，绝不把半个答案交给调用方；
- *   2. 开关关着时 classifyNeedsCommand 一次桥请求都不发，结论与接入前一致；
- *   3. 开着时只在模型没结论那一步生效：桥判 yes 且置信度够 → 采纳；桥判 no / 置信度
- *      不够 / 桥挂掉，一律退回关键词表；模型给了结论、强信号命中，都不问桥。
+ *   2. 开关关着时 classifyNeedsCommand 一次 decision 请求都不发，结论与接入前一致；
+ *   3. 开着时排在强信号之后、大模型之前（2026-11-25 t-mwvek2ds 定的顺序）：置信度过门槛
+ *      就采信（yes/no 都算数），只问一次大模型；置信度不够 / 超时 / 报错才落到大模型；
+ *      强信号命中时连 decision 都不问。
  *
- * 所有桥都是本机假的 http 服务，一个字节都不往外发。
+ * 所有 decision 都是本机假的 http 服务，一个字节都不往外发。
  */
 import { createServer } from 'node:http'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
@@ -179,7 +180,7 @@ describe('gemini-decision 客户端', () => {
   })
 })
 
-/* ── 接线：第三层只在模型没结论时生效 ─────────────────────────────── */
+/* ── 接线：强信号之后先问 decision，再问大模型 ─────────────────────── */
 
 const README_GOAL: NeedsCommandInput = { goal: '读一下 README，写三句摘要', brief: '写摘要' }
 const GIT_GOAL: NeedsCommandInput = { goal: '翻一遍仓库历史，用 git 看半年前那次改动', brief: '查仓库历史' }
@@ -193,7 +194,22 @@ function brokenLlm() {
   }
 }
 
-/** 起一个开着的桥客户端，并给 deps 补齐默认值。 */
+/** 会回一句话的假模型；`calls` 数这张活到底调了几次大模型。 */
+function replyingLlm(text: string, counter: { calls: number }) {
+  return {
+    async prepareCall() {
+      counter.calls += 1
+      return {
+        config: { temperature: 0 },
+        async *stream() {
+          yield { type: 'text-delta', text }
+        },
+      }
+    },
+  }
+}
+
+/** 起一个开着的 decision 客户端，并给 deps 补齐默认值。 */
 function judgeWith(
   bridge: Bridge,
   overrides: Partial<CommandJudgeDeps> = {},
@@ -216,12 +232,37 @@ function judgeWith(
   }
 }
 
-describe('classifyNeedsCommand × decision 桥（D2）', () => {
-  it('开关关着：模型失败也不打桥，照旧退回关键词表', async () => {
+/** 请求路径钉在 /v1/systemone：地址换到 magpie 网关之后路径跟着换过。 */
+describe('decision 请求走网关的 /v1/systemone', () => {
+  it('打到 <baseUrl>/v1/systemone，不是老的 /systemone', async () => {
+    const paths: string[] = []
+    const bridge = await startBridge((_body, res) => replyWith(answerOf('yes', 0.9, { yes: 0.9, no: 0.1 }))(_body, res))
+    const original = bridge.baseUrl
+    const client = createGeminiDecision({ enabled: true, baseUrl: original, timeoutMs: 1000 })
+    // 用假 fetch 截路径，别依赖桩服务自己能不能看见 req.url
+    const realFetch = globalThis.fetch
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      paths.push(String(input))
+      return realFetch(input, init)
+    }) as typeof fetch
+    try {
+      await client.ask({ state: 'x', instructions: '选一个', criteria: CRITERIA })
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    await bridge.close()
+    expect(paths).toHaveLength(1)
+    expect(paths[0]).toBe(`${original}/v1/systemone`)
+  })
+})
+
+describe('classifyNeedsCommand × decision（D2，decision 优先）', () => {
+  it('开关关着：不问 decision，直接大模型，照旧出 source=llm', async () => {
     const bridge = await startBridge(replyWith(answerOf('yes', 0.99, { yes: 0.99, no: 0.01 })))
+    const counter = { calls: 0 }
     const warns: string[] = []
     const verdict = await classifyNeedsCommand(README_GOAL, {
-      llm: () => brokenLlm() as never,
+      llm: () => replyingLlm('NEEDS_COMMAND: no', counter) as never,
       model: 'deepseek/deepseek-flash',
       effort: 'off',
       timeoutMs: 50,
@@ -229,17 +270,20 @@ describe('classifyNeedsCommand × decision 桥（D2）', () => {
       warn: (message) => warns.push(message),
       decide: createGeminiDecision({ enabled: false, baseUrl: bridge.baseUrl }),
     })
-    expect(verdict).toEqual({ needsCommand: false, source: 'keyword' })
+    expect(verdict).toEqual({ needsCommand: false, source: 'llm' })
+    expect(counter.calls).toBe(1)
     expect(bridge.requests).toHaveLength(0)
-    expect(warns.join('\n')).toContain('退回关键词表')
+    expect(warns.join('\n')).not.toContain('gemini:call')
     await bridge.close()
   })
 
-  it('模型没结论、桥判 yes 且置信度够 → 采纳，source=gemini', async () => {
+  it('decision 判 yes 且置信度够 → 直接采纳，一次大模型都不调', async () => {
     const bridge = await startBridge(replyWith(answerOf('yes', 0.92, { yes: 0.92, no: 0.08 })))
-    const { run, warns } = judgeWith(bridge)
+    const counter = { calls: 0 }
+    const { run, warns } = judgeWith(bridge, { llm: () => replyingLlm('NEEDS_COMMAND: no', counter) as never })
     const verdict = await run(GIT_GOAL)
     expect(verdict).toEqual({ needsCommand: true, source: 'gemini' })
+    expect(counter.calls).toBe(0)
     expect(bridge.requests).toHaveLength(1)
     const sent = bridge.requests[0] as {
       state: string
@@ -248,44 +292,44 @@ describe('classifyNeedsCommand × decision 桥（D2）', () => {
     expect(sent.state).toContain('翻一遍仓库历史')
     expect(Object.keys(sent.questions.q1.criteria)).toEqual(['yes', 'no'])
     expect(warns.join('\n')).toContain('gemini:call site=dispatcher.command')
-    expect(warns.join('\n')).toContain('gemini:use site=dispatcher.command taken=1')
-    expect(warns.join('\n')).not.toContain('退回关键词表')
+    expect(warns.join('\n')).toContain('gemini:use site=dispatcher.command taken=1 why=advice_yes')
+    expect(warns.join('\n')).toContain('[dispatcher] 命令判定完成（')
+    expect(warns.join('\n')).toContain('needsCommand=yes source=gemini')
+    expect(warns.join('\n')).not.toContain('source=llm')
     await bridge.close()
   })
 
-  it('桥判 yes 但置信度低于门槛 → 仍走词表（命中 git）', async () => {
-    const bridge = await startBridge(replyWith(answerOf('yes', 0.7, { yes: 0.7, no: 0.3 })))
-    const { run, warns } = judgeWith(bridge)
-    const verdict = await run(GIT_GOAL)
-    expect(verdict).toEqual({ needsCommand: true, source: 'keyword', matchedKeyword: 'git' })
-    expect(warns.join('\n')).toContain('gemini:use site=dispatcher.command taken=0')
-    expect(warns.join('\n')).toContain('退回关键词表')
-    await bridge.close()
-  })
-
-  it('桥判 no → 仍走词表（README 不命中 → false）', async () => {
+  it('decision 判 no 且置信度够 → 也采信，不调大模型', async () => {
     const bridge = await startBridge(replyWith(answerOf('no', 0.95, { yes: 0.05, no: 0.95 })))
-    const { run } = judgeWith(bridge)
-    expect(await run(README_GOAL)).toEqual({ needsCommand: false, source: 'keyword' })
+    const counter = { calls: 0 }
+    const { run, warns } = judgeWith(bridge, { llm: () => replyingLlm('NEEDS_COMMAND: yes', counter) as never })
+    expect(await run(README_GOAL)).toEqual({ needsCommand: false, source: 'gemini' })
+    expect(counter.calls).toBe(0)
+    expect(warns.join('\n')).toContain('gemini:use site=dispatcher.command taken=1 why=advice_no')
+    expect(warns.join('\n')).toContain('needsCommand=no source=gemini')
     await bridge.close()
   })
 
-  it('桥 400 → 退回词表，日志记 gemini:fail kind=region_400', async () => {
-    const bridge = await startBridge(replyWith({ error: 'region' }, 400))
-    const { run, warns } = judgeWith(bridge)
-    const verdict = await run(GIT_GOAL)
-    expect(verdict).toEqual({ needsCommand: true, source: 'keyword', matchedKeyword: 'git' })
-    expect(warns.join('\n')).toContain('gemini:fail site=dispatcher.command kind=region_400')
+  it('decision 低置信 → 落到大模型，且只调一次大模型', async () => {
+    const bridge = await startBridge(replyWith(answerOf('yes', 0.7, { yes: 0.7, no: 0.3 })))
+    const counter = { calls: 0 }
+    const { run, warns } = judgeWith(bridge, { llm: () => replyingLlm('NEEDS_COMMAND: yes', counter) as never })
+    expect(await run(GIT_GOAL)).toEqual({ needsCommand: true, source: 'llm' })
+    expect(bridge.requests).toHaveLength(1)
+    expect(counter.calls).toBe(1)
+    expect(warns.join('\n')).toContain('gemini:use site=dispatcher.command taken=0 why=below_threshold')
+    expect(warns.join('\n')).toContain('needsCommand=yes source=llm')
     await bridge.close()
   })
 
-  it('桥超时 → 退回词表，日志记 kind=network', async () => {
-    const bridge = await startBridge()
-    const { run, warns } = judgeWith(bridge, {}, [])
-    // 覆盖成短超时：judgeWith 的客户端固定 1000ms，这里单独建一个
+  it('decision 超时 → 落到大模型，只调一次大模型；模型挂了才退回词表', async () => {
+    const bridge = await startBridge() // 永不响应
+    const counter = { calls: 0 }
+    const warns: string[] = []
     const decide = createGeminiDecision({ enabled: true, baseUrl: bridge.baseUrl, timeoutMs: 100 })
-    const verdict = await classifyNeedsCommand(GIT_GOAL, {
-      llm: () => brokenLlm() as never,
+    // 用 README 那句：GIT_GOAL 自带 git，模型判 no 会被词表拦下，验不出「落到大模型」。
+    const verdict = await classifyNeedsCommand(README_GOAL, {
+      llm: () => replyingLlm('NEEDS_COMMAND: no', counter) as never,
       model: 'deepseek/deepseek-flash',
       effort: 'off',
       timeoutMs: 50,
@@ -293,41 +337,46 @@ describe('classifyNeedsCommand × decision 桥（D2）', () => {
       warn: (message) => warns.push(message),
       decide,
     })
-    expect(verdict).toEqual({ needsCommand: true, source: 'keyword', matchedKeyword: 'git' })
+    expect(verdict).toEqual({ needsCommand: false, source: 'llm' })
+    expect(counter.calls).toBe(1)
+    expect(bridge.requests).toHaveLength(1)
     expect(warns.join('\n')).toContain('gemini:fail site=dispatcher.command kind=network ms=')
+    expect(warns.join('\n')).toContain('needsCommand=no source=llm')
     await bridge.close()
-    void run
   })
 
-  it('模型给了结论 → 不问桥', async () => {
-    const bridge = await startBridge(replyWith(answerOf('yes', 0.99, { yes: 0.99, no: 0.01 })))
-    const decide = createGeminiDecision({ enabled: true, baseUrl: bridge.baseUrl, timeoutMs: 1000 })
-    const llm = {
-      async prepareCall() {
-        return {
-          config: { temperature: 0 },
-          async *stream() {
-            yield { type: 'text-delta', text: 'NEEDS_COMMAND: no' }
-            yield { type: 'finish', reason: { kind: 'stop' } }
-          },
-        }
-      },
-    }
-    const verdict = await classifyNeedsCommand(README_GOAL, {
-      llm: () => llm as never,
+  it('decision 400 → 落到大模型，日志记 gemini:fail kind=region_400', async () => {
+    const bridge = await startBridge(replyWith({ error: 'region' }, 400))
+    const counter = { calls: 0 }
+    const { run, warns } = judgeWith(bridge, { llm: () => replyingLlm('NEEDS_COMMAND: yes', counter) as never })
+    expect(await run(GIT_GOAL)).toEqual({ needsCommand: true, source: 'llm' })
+    expect(counter.calls).toBe(1)
+    expect(warns.join('\n')).toContain('gemini:fail site=dispatcher.command kind=region_400')
+    await bridge.close()
+  })
+
+  it('decision 超时 + 大模型也挂 → 退回关键词表，命中 git', async () => {
+    const bridge = await startBridge()
+    const warns: string[] = []
+    const verdict = await classifyNeedsCommand(GIT_GOAL, {
+      llm: () => brokenLlm() as never,
       model: 'deepseek/deepseek-flash',
       effort: 'off',
       timeoutMs: 50,
       keywords: DEFAULT_COMMAND_KEYWORDS,
-      decide,
+      warn: (message) => warns.push(message),
+      decide: createGeminiDecision({ enabled: true, baseUrl: bridge.baseUrl, timeoutMs: 100 }),
     })
-    expect(verdict).toEqual({ needsCommand: false, source: 'llm' })
-    expect(bridge.requests).toHaveLength(0)
+    expect(verdict).toEqual({ needsCommand: true, source: 'keyword', matchedKeyword: 'git' })
+    expect(warns.join('\n')).toContain('命令判定失败')
+    expect(warns.join('\n')).toContain('退回关键词表，命中「git」')
+    expect(warns.filter((line) => line.startsWith('[dispatcher] 命令判定失败'))).toHaveLength(1)
     await bridge.close()
   })
 
-  it('强信号命中 → 不问桥，也不再调模型', async () => {
-    const bridge = await startBridge(replyWith(answerOf('yes', 0.99, { yes: 0.99, no: 0.01 })))
+  it('强信号命中 → 连 decision 都不问，也不调模型', async () => {
+    const bridge = await startBridge(replyWith(answerOf('no', 0.99, { yes: 0.01, no: 0.99 })))
+    const warns: string[] = []
     const decide = createGeminiDecision({ enabled: true, baseUrl: bridge.baseUrl, timeoutMs: 1000 })
     const verdict = await classifyNeedsCommand(
       { goal: '这活需要执行命令：跑 npm test', brief: '跑测试' },
@@ -339,11 +388,13 @@ describe('classifyNeedsCommand × decision 桥（D2）', () => {
         effort: 'off',
         timeoutMs: 50,
         keywords: DEFAULT_COMMAND_KEYWORDS,
+        warn: (message) => warns.push(message),
         decide,
       },
     )
     expect(verdict).toEqual({ needsCommand: true, source: 'strong', matchedKeyword: '需要执行命令' })
     expect(bridge.requests).toHaveLength(0)
+    expect(warns.join('\n')).toContain('source=strong')
     await bridge.close()
   })
 })

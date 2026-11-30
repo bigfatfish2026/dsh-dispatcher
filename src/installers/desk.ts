@@ -188,7 +188,7 @@ export function installDesk(ctx: Context, config: Config, deps: DeskInstallerDep
    * `static` 策略是「不花那次调用选档」，这里也一并不花：守卫退回关键词表
    * （`commandKeywords`），行为跟改造前一致。`llm` 策略才接。
    */
-  // D2 第三层的桥客户端：enabled=false 时 ask() 连 fetch 都不会进，构造它没有副作用。
+  // D2 第二层的 decision 客户端：enabled=false 时 ask() 连 fetch 都不会进，构造它没有副作用。
   const decideCommand = createGeminiDecision(config.geminiDecision)
   const judgeCommand: CommandJudge | undefined =
     config.presetStrategy === 'static'

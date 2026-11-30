@@ -45,13 +45,22 @@ export interface ClassifierDeps {
   /** 推理档 id；空串 = 不传，用路由默认。 */
   effort: string
   timeoutMs: number
-  /** 回答最多多少 token：一句档名加一句理由，给多了纯浪费。 */
+  /**
+   * 回答最多多少 token。**缺省不传**：`maxTokens` 不写进请求，由上游按自己的
+   * 规则收（DeepSeek 官方文档：不传时非思考 8K、思考 64K）。早先写死 200 的那次
+   * 教训在这——deepseek-v4.1-flash 的思考 token 也算在 max_tokens 里，200 被吃满
+   * 后 finish=max-tokens、一个 text-delta 都没有，每张票都悄悄回落 t1
+   * （2026-11-24 t-mwuus0y2：usage.jsonl 23:23:52.649，out=200、stop=length）。
+   * 传了值就按值的来，出缺口时用两倍值重试一次。
+   */
   maxOutputTokens?: number
   warn?: (message: string) => void
 }
 
 const CLASSIFY_TIMEOUT_CODE = 'DISPATCHER_CLASSIFY_TIMEOUT'
-const DEFAULT_MAX_OUTPUT_TOKENS = 200
+
+/** 输出被截断时的日志前缀：进 logger，也进 stderr（见 src/index.ts 的 STDERR_MARKERS）。 */
+export const CLASSIFY_TRUNCATED = '[dispatcher] 分类器输出被截断'
 
 /** 时限内没回话就 abort：这个 promise 已经没用了，别把开票卡住。 */
 export class TimeoutReason extends Error {
@@ -94,7 +103,8 @@ export function parseModelRoute(model: string): { provider: string; model: strin
   const trimmed = model.trim()
   const slash = trimmed.indexOf('/')
   if (slash <= 0 || slash === trimmed.length - 1) {
-    throw new Error(`classifyModel 要写成 provider/model（现在：${trimmed || '(空)'}）`)
+    // 选档和命令判定共用这一句，文案别写死 classifyModel。
+    throw new Error(`模型路由要写成 provider/model（现在：${trimmed || '(空)'}）`)
   }
   return { provider: trimmed.slice(0, slash), model: trimmed.slice(slash + 1) }
 }
@@ -121,10 +131,13 @@ export function buildClassifySystem(presets: readonly PresetInfo[]): string {
     '要命令的包括但不限于：跑 bash 或脚本、grep/find/sed/awk、zstd/gzip 解压、journalctl/systemctl、git 命令、ps/top、curl、编译、跑测试、统计排序去重。',
     '注意：日志、会话记录、备份包不是普通文本文件——它们多半是压缩的、或者散在几十个文件里，查它们必须用命令，算要命令。',
     '真正不用命令的只有：读工作区里的普通文本或图片、查长期记忆和向量索引、上网搜资料。',
-    '档位和判断必须配套：要命令就不能给 t2、t3 这种只有读工具没有命令工具的档；不用命令也不要给带 bash 的重档，除非任务明显要改文件。',
-    '拿不准时：写 yes，档位给 t1（常规，工具最全）。宁可多给命令，不要让子会话进去才发现没工具。',
+    '档位和判断必须配套：要命令就不给描述里没有命令工具的小档；不用命令也不给带命令工具的重档，除非任务明显要改文件。',
+    '例外：活是「给方案、不写代码」——技术选型、要不要做、怎么做、给一份能照着敲的分步——哪怕中途要 grep/翻日志/解压查证，也给只有 write 没有 bash 的那档（描述里写「出方案不写代码」的那个）；它查证不用 bash 也能干完。',
+    '贵模型档（描述里明写 GPT / Claude 的那两档）只接够量的活：任务书明写要 GPT / Claude，或者活本身是难审的代码、要深挖的 bug、要出方案的技术选型，就给它们；改一两处、跑一条命令这种照旧给小档，别往贵档送。',
+    '两个贵档分工：GPT 那档是审计和排故——要跑命令边查边审（读代码、翻日志、grep、蹲现场），不改文件；Claude 那档是出方案——查证完交一份能照着敲的步骤，不改既有代码。',
+    '拿不准时：要动手改盘或要跑命令的，写 yes 并给 t1（常规，工具最全）；纯查证、产出是方案不是代码的，给出方案不写代码的那档，NEEDS_COMMAND 写 no。宁可多给命令，不要让子会话进去才发现没工具。',
     '任务书里已经写明"需要执行命令"的，直接 yes。',
-    '例子：翻会话记录 grep 报错 → t1，yes（要解压和 grep）；读 README 总结要点 → t2，no；查记忆里有没有记过某个决定 → t3，no；放歌或开灯 → t5，no。',
+    '例子：翻会话记录 grep 报错 → t1，yes（要解压和 grep）；读 README 总结要点 → t2，no；查记忆里有没有记过某个决定 → t3，no；放歌或开灯 → t5，no；任务书写了「要 Claude 出方案」或「要不要上某个库、给一份能照着敲的改造方案」→ 出方案那档，no；任务书写了「要 GPT 深挖这个 bug」→ 审计那档，yes。',
     '只输出三样：第一行档名（原样照抄上面的 id），第二行一句理由，最后一行 NEEDS_COMMAND: yes|no。别写解释、别写别的档。',
   ].join('\n')
 }
@@ -196,10 +209,69 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** 一次请求的产出：拼起来的 text-delta、结束原因、这次请求带没带上限。 */
+interface Attempt {
+  text: string
+  /** `finish` chunk 的 kind；流没收尾就 undefined。 */
+  finish: string | undefined
+  /**
+   * 这次请求写没写 `maxTokens`。没写 = 上游自己的规则在收；重试时如果仍然不写，
+   * 换来的还是同一份上限，所以重试要显式下一个上限（见下面 `retryCap`）。
+   */
+  capped: boolean
+}
+
+/**
+ * 没配 `maxOutputTokens` 却撞上 `max-tokens` 时，重试那一次显式下的上限。
+ *
+ * 正常部署不配这一项（见 `ClassifierDeps.maxOutputTokens`）：不写 maxTokens 时上游按
+ * 自己那套收（思考 token 也算在里面），档位判断要吐的三行可能被思考吃掉。这时候
+ * 「再问一次、还是不给上限」等于原地重跑，得给一个大到足够、又不会放飞的数。
+ */
+export const TRUNCATED_RETRY_TOKENS = 1_024
+
 /** 真分类器。所有失败都抛，回落由 publish.ts 做。 */
 export function createLlmClassifier(deps: ClassifierDeps): Classifier {
   const warn = deps.warn ?? (() => {})
-  const maxOutputTokens = deps.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS
+
+  /** 发一次请求，把流读完。`cap` 为 undefined = 不写 maxTokens，上游自己收。 */
+  const attempt = async (
+    input: ClassifyInput,
+    llm: LlmService,
+    route: { provider: string; model: string },
+    effort: string,
+    signal: AbortSignal,
+    cap: number | undefined,
+  ): Promise<Attempt> => {
+    const call = await llm.prepareCall(
+      { ...route, ...(effort ? { reasoningEffort: effort } : {}), ...(cap === undefined ? {} : { maxTokens: cap }) },
+      signal,
+    )
+    const options: Record<string, unknown> = {
+      ...call.config,
+      messages: [
+        {
+          role: 'user',
+          content: [{ type: 'text', text: buildClassifyInput(input) }],
+        },
+      ],
+      system: buildClassifySystem(input.presets),
+      signal,
+    }
+    let text = ''
+    let finish: string | undefined
+    for await (const chunk of call.stream(options)) {
+      if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
+      if (chunk?.type === 'finish') {
+        const kind = chunk.reason?.kind
+        finish = kind
+        if (kind === 'error' || kind === 'aborted') {
+          throw new Error(`模型报错：${chunk.reason?.failure?.message ?? kind}`)
+        }
+      }
+    }
+    return { text, finish, capped: cap !== undefined }
+  }
 
   return {
     async classify(input: ClassifyInput): Promise<ClassifyChoice> {
@@ -211,28 +283,23 @@ export function createLlmClassifier(deps: ClassifierDeps): Classifier {
       const scoped = deadline(undefined, deps.timeoutMs, () => new TimeoutReason(deps.timeoutMs))
       const startedAt = Date.now()
       try {
-        const call = await llm.prepareCall(
-          { ...route, ...(effort ? { reasoningEffort: effort } : {}), maxTokens: maxOutputTokens },
-          scoped.signal,
-        )
-        const options: Record<string, unknown> = {
-          ...call.config,
-          messages: [
-            {
-              role: 'user',
-              content: [{ type: 'text', text: buildClassifyInput(input) }],
-            },
-          ],
-          system: buildClassifySystem(input.presets),
-          signal: scoped.signal,
-        }
-        let text = ''
-        for await (const chunk of call.stream(options)) {
-          if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') text += chunk.text
-          if (chunk?.type === 'finish') {
-            const kind = chunk.reason?.kind
-            if (kind === 'error' || kind === 'aborted') {
-              throw new Error(`模型报错：${chunk.reason?.failure?.message ?? kind}`)
+        let result = await attempt(input, llm, route, effort, scoped.signal, deps.maxOutputTokens)
+        // 输出被截断就再问一次，不管上限是谁下的：给了上限用两倍顶上；没给上限
+        // （线上默认）就用一个显式上限——同一个上限重跑一遍是白跑，换一个才有
+        // 意义。整个 classify 仍然在 timeoutMs 内收工，这条没变。
+        if (result.finish === 'max-tokens') {
+          warn(
+            `${CLASSIFY_TRUNCATED}（${route.model}，${deps.maxOutputTokens === undefined ? '未设上限' : `上限 ${deps.maxOutputTokens}`}，${result.text.length} 字）`,
+          )
+          const budget = deps.timeoutMs - (Date.now() - startedAt)
+          if (budget > 0) {
+            const retryCap = result.capped ? (deps.maxOutputTokens ?? 0) * 2 : TRUNCATED_RETRY_TOKENS
+            const retry = deadline(undefined, budget, () => new TimeoutReason(deps.timeoutMs))
+            try {
+              const wider = await attempt(input, llm, route, effort, retry.signal, retryCap)
+              if (wider.text.length > result.text.length) result = wider
+            } finally {
+              retry.dispose()
             }
           }
         }
@@ -240,10 +307,10 @@ export function createLlmClassifier(deps: ClassifierDeps): Classifier {
         if (scoped.signal.aborted) {
           throw (scoped.signal.reason as Error | undefined) ?? new TimeoutReason(deps.timeoutMs)
         }
-        const choice = parseChoice(text, input.presets)
+        const choice = parseChoice(result.text, input.presets)
         if (!choice) {
           // 回答本身不记：里面可能带着工单原文。
-          warn(`[dispatcher] 分类器没给出合法档名（${route.model}，${text.length} 字），用默认档`)
+          warn(`[dispatcher] 分类器没给出合法档名（${route.model}，${result.text.length} 字），用默认档`)
           throw new Error('模型没给出合法档名')
         }
         return choice

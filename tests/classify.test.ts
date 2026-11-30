@@ -6,12 +6,14 @@ import {
   parseChoice,
   parseModelRoute,
   parseNeedsCommand,
+  TRUNCATED_RETRY_TOKENS,
 } from '../src/tickets/classify'
 import type { ClassifyChoice, ClassifyInput, PresetInfo } from '../src/tickets/publish'
 
 const PRESETS: PresetInfo[] = [
   { id: 't1', name: '常规', description: '能写盘能跑命令' },
   { id: 't2', name: '只读', whenToUse: '只查不改' },
+  { id: 't7', name: '出方案', description: '只查不写代码' },
 ]
 
 const INPUT: ClassifyInput = {
@@ -51,8 +53,25 @@ describe('prompt 拼装', () => {
     const system = buildClassifySystem(PRESETS)
     expect(system).toContain('要命令的包括但不限于：跑 bash 或脚本、grep/find/sed/awk')
     expect(system).toContain('日志、会话记录、备份包不是普通文本文件')
-    expect(system).toContain('要命令就不能给 t2、t3 这种只有读工具没有命令工具的档')
-    expect(system).toContain('拿不准时：写 yes，档位给 t1')
+    expect(system).toContain('要命令就不给描述里没有命令工具的小档')
+    expect(system).toContain('拿不准时：要动手改盘或要跑命令的，写 yes 并给 t1')
+  })
+
+  it('出方案那条例外在规则里，且靠指代说话（不写死档名）', () => {
+    const system = buildClassifySystem(PRESETS)
+    expect(system).toContain('例外：活是「给方案、不写代码」')
+    expect(system).toContain('那个）；它查证不用 bash 也能干完')
+    // 规则段（档位表之后）不许出现具体档名：加档删档只动 profile。
+    const rules = system.slice(system.indexOf('先判断一件事'))
+    expect(rules).not.toMatch(/(?<![A-Za-z0-9_-])t[7-9](?![A-Za-z0-9_-])/)
+  })
+
+  it('贵模型档的规矩在场：明写 GPT/Claude 就给贵档，还要防小事往贵档送', () => {
+    const system = buildClassifySystem(PRESETS)
+    expect(system).toContain('贵模型档（描述里明写 GPT / Claude 的那两档）只接够量的活')
+    expect(system).toContain('别往贵档送')
+    expect(system).toContain('GPT 那档是审计和排故')
+    expect(system).toContain('Claude 那档是出方案')
   })
 
   it('prompt 里的四档例子原样在场（grep 会话 / README / 记忆 / 放歌）', () => {
@@ -168,8 +187,32 @@ function classifier(overrides: Partial<Parameters<typeof createLlmClassifier>[0]
   })
 }
 
+/**
+ * 按调用次序发不同的流：第 N 次 prepareCall 用 `rounds[N]`，越界就用最后一组。
+ * 顺带把每次的 config 记进 `configs`，重试时能看清两发用的上限。
+ */
+function sequencedLlm(
+  rounds: Array<Array<{ type: string; text?: string; reason?: Record<string, unknown> }>>,
+  configs: Array<Record<string, unknown>> = [],
+) {
+  let index = 0
+  return {
+    async prepareCall(config: Record<string, unknown>) {
+      configs.push(config)
+      const chunks = rounds[Math.min(index, rounds.length - 1)] ?? []
+      index += 1
+      return {
+        config: { temperature: 0 },
+        async *stream() {
+          for (const chunk of chunks) yield chunk
+        },
+      }
+    },
+  }
+}
+
 describe('createLlmClassifier', () => {
-  it('一次调用就出档名：provider/model/effort/输出上限都传对', async () => {
+  it('一次调用就出档名：provider/model/effort 传对，缺省不写输出上限', async () => {
     const record: Recorded = {}
     const choice = await classifier({ llm: () => fakeLlm([{ type: 'text-delta', text: 't1 要动代码' }], record) }).classify(
       INPUT,
@@ -179,9 +222,76 @@ describe('createLlmClassifier', () => {
       provider: 'deepseek-official',
       model: 'deepseek-flash',
       reasoningEffort: 'off',
-      maxTokens: 200,
     })
+    // 上限交给上游收：请求里不带 maxTokens（早先写死 200 被思考 token 吃满，0 字）。
+    expect(record.config).not.toHaveProperty('maxTokens')
     expect(record.options?.system).toContain('t2（只读）')
+  })
+
+  it('显式给了 maxOutputTokens 就照传', async () => {
+    const record: Recorded = {}
+    await classifier({
+      llm: () => fakeLlm([{ type: 'text-delta', text: 't1' }], record),
+      maxOutputTokens: 900,
+    }).classify(INPUT)
+    expect(record.config).toMatchObject({ maxTokens: 900 })
+  })
+
+  it('显式上限被 max-tokens 截断、没吐字：warn 一行，再用两倍上限重试一次', async () => {
+    const warns: string[] = []
+    const configs: Array<Record<string, unknown>> = []
+    const llm = sequencedLlm(
+      [
+        [{ type: 'finish', reason: { kind: 'max-tokens' } }],
+        [{ type: 'text-delta', text: 't7 出方案' }, { type: 'finish', reason: { kind: 'stop' } }],
+      ],
+      configs,
+    )
+    const choice = await classifier({ llm: () => llm as never, maxOutputTokens: 800 }, warns).classify(INPUT)
+    expect(choice).toEqual({ preset: 't7', why: '出方案' })
+    expect(configs.map((config) => config.maxTokens)).toEqual([800, 1600])
+    expect(warns.join('\n')).toContain('[dispatcher] 分类器输出被截断')
+    expect(warns.join('\n')).toContain('上限 800')
+  })
+
+  it('截断后重试仍然 0 字：抛「没给出合法档名」，不静默', async () => {
+    const warns: string[] = []
+    const configs: Array<Record<string, unknown>> = []
+    const llm = sequencedLlm([[{ type: 'finish', reason: { kind: 'max-tokens' } }]], configs)
+    await expect(classifier({ llm: () => llm as never, maxOutputTokens: 800 }, warns).classify(INPUT)).rejects.toThrow(
+      /合法档名/,
+    )
+    expect(configs).toHaveLength(2)
+    expect(warns.join('\n')).toContain('[dispatcher] 分类器输出被截断')
+    expect(warns.join('\n')).toContain('分类器没给出合法档名')
+  })
+
+  it('没设上限却撞上 max-tokens：换一个显式上限重试一次，不原地重跑', async () => {
+    const warns: string[] = []
+    const configs: Array<Record<string, unknown>> = []
+    const llm = sequencedLlm(
+      [
+        [{ type: 'finish', reason: { kind: 'max-tokens' } }],
+        [{ type: 'text-delta', text: 't2 只读查证' }, { type: 'finish', reason: { kind: 'stop' } }],
+      ],
+      configs,
+    )
+    const choice = await classifier({ llm: () => llm as never }, warns).classify(INPUT)
+    // 第一发不给上限（上游自己收），第二发显式下 TRUNCATED_RETRY_TOKENS。
+    expect(configs).toHaveLength(2)
+    expect(configs[0]).not.toHaveProperty('maxTokens')
+    expect(configs[1]).toMatchObject({ maxTokens: TRUNCATED_RETRY_TOKENS })
+    expect(choice).toEqual({ preset: 't2', why: '只读查证' })
+    expect(warns.join('\n')).toContain('未设上限')
+  })
+
+  it('没设上限、重试还是 0 字：抛「没给出合法档名」，不静默回默认档', async () => {
+    const warns: string[] = []
+    const configs: Array<Record<string, unknown>> = []
+    const llm = sequencedLlm([[{ type: 'finish', reason: { kind: 'max-tokens' } }]], configs)
+    await expect(classifier({ llm: () => llm as never }, warns).classify(INPUT)).rejects.toThrow(/合法档名/)
+    expect(configs).toHaveLength(2)
+    expect(warns.join('\n')).toContain('[dispatcher] 分类器输出被截断')
   })
 
   it('chunks 分片到达也拼得起来', async () => {

@@ -92,21 +92,29 @@ function probed<T>(ctx: Context, name: string): T | undefined {
 export { intentPlanLines } from './tools-shared'
 
 /**
- * 只给「提示段裁剪」那一类日志开 stderr 通道的标记。
+ * 白名单：哪些日志除了 logger 还要往 stderr 抄一份。
  *
- * 为什么只这一类：`ctx.logger` 在本机不落 journald（会话日志里两次独立核过），
- * 而提示段裁剪正是因此静默了好几周——所以它必须有一条能在 `journalctl` 里
- * grep 到的路。别的 warn / info（白名单重装、worker deny、指派规矩注入……）
- * 量不小，再在 stderr 里抄一份只会把 journal 灌满，所以它们只走 logger。
+ * 为什么只放这几类：`ctx.logger` 在本机不落 journald（会话日志里两次独立核过），
+ * 要能在 `journalctl` 里 grep 到，只能走 stderr。别的 warn / info（白名单重装、
+ * worker deny、指派规矩注入……）量不小，再抄一份只会把 journal 灌满，所以它们
+ * 只走 logger。
+ *
+ * - `[dispatcher] pruned `：提示段裁剪，因此静默了好几周。
+ * - `[dispatcher] 分类器`：选档失败、「用默认档」和「输出被截断」这几句。分类器
+ *   路由配错时票台每张票都悄悄回落 defaultPreset，不落后台就只剩「怎么全是 t1」
+ *   能看（2026-11-24 t-mwur9rz5：classifyModel 指向没注册的 provider，埋了很久没人发现）。
+ * - `[dispatcher] 命令判定`：同一类毛病在命令判定上的翻版——判定永远退回关键词表，
+ *   守卫就按词表驳回要跑命令的档（2026-11-24 t-mwuus0y2）。前缀见
+ *   `tickets/classify-command.ts` 的 `COMMAND_JUDGE_LOG`。
  *
  * 判据是文案前缀，不是调用点：调用点散在 router / installer 里，改前缀比传
- * 一个新参数进每一层便宜，而这一行本来就该被 grep。
+ * 一个新参数进每一层便宜，而这些行本来就该被 grep。
  */
-const STDERR_MARKER = '[dispatcher] pruned '
+const STDERR_MARKERS: readonly string[] = ['[dispatcher] pruned ', '[dispatcher] 分类器', '[dispatcher] 命令判定']
 
 /** 这条日志要不要同时写 stderr。 */
 export function mirrorsToStderr(message: string): boolean {
-  return message.startsWith(STDERR_MARKER)
+  return STDERR_MARKERS.some((marker) => message.startsWith(marker))
 }
 
 /**
