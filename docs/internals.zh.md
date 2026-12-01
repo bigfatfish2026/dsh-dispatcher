@@ -53,6 +53,7 @@ README 的脚注：配置全表、事件模型、巡检与工具面。日常用�
 | `blockedMinutes` | number | `60` | `blocked` 满多久提醒一次 |
 | `runningReminderMinutes` | number | `0` | `running` 隔多久提醒；`0` = 不提醒 |
 | `freshMinutes` | number | `2` | `disposed` 后宽限多久才认子会话真没了 |
+| `orphanBlockMinutes` | number | `10` | 发布会话不在活表时重派多少分钟后把票落成 `blocked`；`0` = 关闭兜底，退回一直重派 |
 | `autoReport` | boolean | `true` | 一轮干完没报告时，把最后一段输出自动记成报告 |
 | `noReportSignal` | boolean | `true` | 一轮干完一条报告都没有时，推一句「缺报告」 |
 | `repeatWindowMinutes` | number | `10` | 同人同事在这个窗口内再开票视为重复 |

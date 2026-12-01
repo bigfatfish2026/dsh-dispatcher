@@ -82,6 +82,7 @@ export function testConfig(overrides: Partial<Config> = {}): Config {
     blockedMinutes: 60,
     runningReminderMinutes: 0,
     freshMinutes: 2,
+    orphanBlockMinutes: 10,
     autoReport: true,
     noReportSignal: true,
     repeatWindowMinutes: 10,

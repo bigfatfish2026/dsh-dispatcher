@@ -53,6 +53,7 @@ The footnotes to the README: the full config table, the event model, sweeps, and
 | `blockedMinutes` | number | `60` | Same for `blocked` |
 | `runningReminderMinutes` | number | `0` | Reminder interval for `running`; `0` disables |
 | `freshMinutes` | number | `2` | Grace period after `disposed` before a worker counts as gone |
+| `orphanBlockMinutes` | number | `10` | When the publisher session is gone, retry this many minutes, then block the ticket; `0` disables the fallback (retry forever) |
 | `autoReport` | boolean | `true` | When a round ends without a report, record its last output as one |
 | `noReportSignal` | boolean | `true` | When a round ends with no report at all, push a "missing report" note |
 | `repeatWindowMinutes` | number | `10` | Opening the same request again inside this window counts as a duplicate |

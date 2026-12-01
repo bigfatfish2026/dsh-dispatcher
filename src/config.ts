@@ -21,6 +21,7 @@ import {
   FRESH_MINUTES,
   MAX_EXEC,
   MAX_QUEUED,
+  ORPHAN_BLOCK_MINUTES,
   REPEAT_WINDOW_MINUTES,
   REPORT_DIGEST_SECONDS,
   REPORT_MAX_CHARS,
@@ -312,6 +313,11 @@ export interface Config {
   runningReminderMinutes: number
   /** disposed 之后多久才认子会话真没了，挡正常重启的抖动。 */
   freshMinutes: number
+  /**
+   * 发布会话不在活表时，重派多少分钟后把票落成 blocked（交回主会话续派或关票）。
+   * 0 = 关闭兜底，退回「一直重派」的旧行为。
+   */
+  orphanBlockMinutes: number
   /** 子会话一轮干完没交报告时，把最后一段输出自动记成报告。 */
   autoReport: boolean
   /** 一轮干完一条报告都没有时，推一句「缺报告」。 */
@@ -559,6 +565,11 @@ export const Config: Schema<Config> = Schema.object({
     .default(FRESH_MINUTES)
     .description(
       'A worker that disappears (agent/disposed) is only counted as gone after this many minutes without a ticket write: a normal restart must not end tickets.',
+    ),
+  orphanBlockMinutes: Schema.natural()
+    .default(ORPHAN_BLOCK_MINUTES)
+    .description(
+      'When the publisher session is no longer in the live table, keep retrying the dispatch for this many minutes, then block the ticket (status=blocked, reason recorded) so the main session can resume it or close it. 0 disables the fallback: retry forever, as before.',
     ),
   autoReport: Schema.boolean()
     .default(true)

@@ -42,6 +42,7 @@ import {
   FRESH_MINUTES,
   MAX_EXEC,
   MAX_QUEUED,
+  ORPHAN_BLOCK_MINUTES,
   PROBE_TIMEOUT_MINUTES,
   REPEAT_WINDOW_MINUTES,
   REVERT_AUDIT_DAYS,
@@ -135,6 +136,11 @@ export interface DeskConfig {
   sweepMs: number
   /** disposed 之后多久才认「真没了」，挡掉正常重启的抖动。 */
   freshMinutes: number
+  /**
+   * 发布会话不在活表时，重派多少分钟后把票落成 blocked。
+   * 0 = 关闭兜底，退回「一直重派」的旧行为。
+   */
+  orphanBlockMinutes: number
   autoReport: boolean
   noReportSignal: boolean
   /** 撤回审计的窗口（天）：只扫最近这些天结的 done 票。 */
@@ -175,6 +181,7 @@ export const DESK_DEFAULTS: Omit<DeskConfig, 'defaultPreset'> = {
   runningReminderMinutes: RUNNING_REMINDER_MINUTES,
   sweepMs: SWEEP_MS,
   freshMinutes: FRESH_MINUTES,
+  orphanBlockMinutes: ORPHAN_BLOCK_MINUTES,
   autoReport: true,
   noReportSignal: true,
   repeatWindowMinutes: REPEAT_WINDOW_MINUTES,
@@ -458,6 +465,13 @@ export class TicketDesk {
    * 一次、写两条事件。成功派出或重新声明时清掉这一条。
    */
   private readonly dispatchAttempts = new Map<string, number>()
+  /**
+   * 第一次发现「发布会话不在活表」的时刻（票 id → 毫秒时间戳）。
+   *
+   * 只给父会话缺席的宽限用，不写票面：宽限内照旧 rollback 重试（要留重试痕迹），
+   * 过了就落 blocked。派成功、重新声明时清掉——下一轮缺席重新计时。
+   */
+  private readonly orphanSince = new Map<string, number>()
   private readonly arbiter: ConflictArbiter
   private attached = false
   private timer: unknown
@@ -912,6 +926,7 @@ export class TicketDesk {
       this.forgetBlocked(target.id)
       // 影响面变了：上一次派活失败的节流不再拦着这一轮，下一拍就能试。
       this.dispatchAttempts.delete(target.id)
+      this.orphanSince.delete(target.id)
       // 挡路的票补了真声明：排队里的票当场重判一次。今天那张排队票白等了 4 分
       // 51 秒，就是因为声明落盘后没人重判，只能等下一次收工。
       await this.releaseBlocked()
@@ -1790,11 +1805,11 @@ export class TicketDesk {
    * 那道守卫：分类器给出「要命令却没 bash」的档就驳回去，票落 `gated`
    * （status=waiting、note 写驳回理由），等主会话换档或改配置再放，不照派。
    */
-  private async startTask(ticket: TicketSnapshot): Promise<boolean | 'gated'> {
+  private async startTask(ticket: TicketSnapshot): Promise<boolean | 'gated' | 'orphan'> {
     const parent = this.resolveAgent(ticket.publisher)
     if (!parent) {
       this.warn(`票 ${ticket.id} 的发布会话不在活表（${ticket.publisher ?? '空'}），这一轮派不出去`)
-      return false
+      return 'orphan'
     }
     const brief = briefOf(ticket, this.config.briefMaxColumns)
     const prompt = buildPrompt({
@@ -1947,12 +1962,15 @@ export class TicketDesk {
     }
     const outcome = await this.startTask(current)
     if (outcome === 'gated') return false
+    // 发布会话不在活表：宽限内重试、过了落 blocked，别让它无限 rollback。
+    if (outcome === 'orphan') return this.handleOrphan(current)
     if (!outcome) {
       this.dispatchAttempts.set(current.id, this.clock.now().getTime())
       this.rollbackPlanned(current)
       return false
     }
     this.dispatchAttempts.delete(current.id)
+    this.orphanSince.delete(current.id)
     return true
   }
 
@@ -2005,6 +2023,48 @@ export class TicketDesk {
   }
 
   /**
+   * 发布会话不在活表：宽限内照旧重试，过了就落 blocked。
+   *
+   * 为什么要有上限：`startTask` 拿不到 parent 只 warn 后返回失败，`admit` 随即
+   * rollback 回 planned；巡检每拍都重新判 `execReady`，节流窗口一过就又试一次，
+   * 没有次数上限。t-mx38ly55-db4g 就是这样重派了 691 次、票一直停在
+   * running+planned，没人改状态。
+   *
+   * `orphanBlockMinutes = 0` 表示关闭兜底：只记账 + rollback，行为跟改前一致。
+   * 落 blocked 后 `execReady` 返回 manual-blocked，巡检不再重试；blocked-60m
+   * 那档提醒照常按票面走，主会话用 dispatch_send 续派或 dispatch_close 关票。
+   */
+  private handleOrphan(ticket: TicketSnapshot): false {
+    const publisher = ticket.publisher ?? '空'
+    const now = this.clock.now().getTime()
+    this.dispatchAttempts.set(ticket.id, now)
+    const limit = this.config.orphanBlockMinutes
+    if (limit <= 0) {
+      this.orphanSince.delete(ticket.id)
+      this.rollbackPlanned(ticket)
+      this.warn(`[dispatcher] 父会话缺席 id=${ticket.id} publisher=${publisher} action=retry`)
+      return false
+    }
+    const startedAt = this.orphanSince.get(ticket.id) ?? now
+    this.orphanSince.set(ticket.id, startedAt)
+    if (now - startedAt < limit * 60_000) {
+      this.rollbackPlanned(ticket)
+      this.warn(`[dispatcher] 父会话缺席 id=${ticket.id} publisher=${publisher} action=retry`)
+      return false
+    }
+    const reason = `发布会话不在活表（${publisher}），停止重派，待主会话 dispatch_send 续派或关票`
+    try {
+      this.commit({ kind: 'blocked', id: ticket.id, at: this.at(), cause: 'reaction', reason })
+      this.rememberBlocked(ticket, { reason })
+      this.orphanSince.delete(ticket.id)
+      this.warn(`[dispatcher] 父会话缺席 id=${ticket.id} publisher=${publisher} action=blocked`)
+    } catch (error) {
+      this.fail('orphan-block', ticket.id, error)
+    }
+    return false
+  }
+
+  /**
    * 有票收工了，回头放行排队里的票。
    *
    * FIFO：按 `byClaimOrder`（交声明先后；没声明/同毫秒退回排队序号 `seq`）
@@ -2032,12 +2092,18 @@ export class TicketDesk {
       if (this.retryWaiting(current.id)) continue
       const outcome = await this.startTask(current)
       if (outcome === 'gated') continue
+      // 父会话缺席：宽限内留在队里等下次收工，过了就落 blocked（不再占执行名额）。
+      if (outcome === 'orphan') {
+        this.handleOrphan(current)
+        continue
+      }
       if (!outcome) {
         this.dispatchAttempts.set(current.id, this.clock.now().getTime())
         this.rollbackPlanned(current)
         continue
       }
       this.dispatchAttempts.delete(current.id)
+      this.orphanSince.delete(current.id)
       // 放行了：挂起那条从事实里撤掉，再给子会话一声「轮到你了」；主会话这边
       // 进排队时已经推过，不再重复。
       this.notifyReleased(current)

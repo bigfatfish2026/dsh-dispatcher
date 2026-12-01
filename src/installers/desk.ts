@@ -300,6 +300,7 @@ export function installDesk(ctx: Context, config: Config, deps: DeskInstallerDep
       runningReminderMinutes: config.runningReminderMinutes,
       sweepMs,
       freshMinutes: config.freshMinutes,
+      orphanBlockMinutes: config.orphanBlockMinutes,
       autoReport: config.autoReport,
       noReportSignal: config.noReportSignal,
       repeatWindowMinutes: config.repeatWindowMinutes,

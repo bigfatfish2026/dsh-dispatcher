@@ -123,4 +123,74 @@ describe('开票只认活表里的人', () => {
   })
 })
 
+/**
+ * 发布会话缺席的宽限（plans/backlog-bl-mx4298xf-88a6.md）。
+ *
+ * 病根：startTask 拿不到 parent 只 warn 后 return false，admit 随即
+ * rollbackPlanned，巡检每拍重来；t-mx38ly55-db4g 就这样重派了 691 次，
+ * 票一直停在 running+planned。宽限过了要落 blocked，交回主会话。
+ */
+describe('发布会话缺席', () => {
+  const HAND_MANUAL = { defaultPreset: 't1', sweepMs: 0 }
+
+  /** 开票 → 发布会话消失 → 探路会话交声明，票停在 open+planned 等巡检派。 */
+  async function orphaned(h: ReturnType<typeof makeDesk>): Promise<string> {
+    h.desk.attach()
+    const { id } = await h.desk.open(INTENT, h.main)
+    h.agents.markGone('session-main')
+    await h.desk.declare('worker-1', { summary: '探完了' }, { writes: ['dir:/tmp/orphan'] })
+    expect(h.log.get(id)!.phase).toBe('planned')
+    return id
+  }
+
+  const declaredKinds = (h: ReturnType<typeof makeDesk>): number =>
+    h.backend.events_.filter((event) => (event as { kind?: string }).kind === 'declared').length
+
+  it('宽限内只写 rollback + retry 日志，票还停在 open+planned', async () => {
+    const h = makeDesk({ config: { ...HAND_MANUAL } })
+    const id = await orphaned(h)
+    h.clock.advance(5 * 60_000)
+    await h.desk.maintain()
+    const ticket = h.log.get(id)!
+    expect(ticket.status).toBe('running')
+    expect(ticket.phase).toBe('planned')
+    expect(h.warnings.some((line) => line.includes('父会话缺席') && line.includes('action=retry'))).toBe(true)
+    expect(
+      h.backend.events_.some(
+        (event) =>
+          (event as { kind?: string }).kind === 'declared' && (event as { rollback?: boolean }).rollback === true,
+      ),
+    ).toBe(true)
+  })
+
+  it('过了 10 分钟落 blocked，之后巡检不再新增 declared', async () => {
+    const h = makeDesk({ config: { ...HAND_MANUAL } })
+    const id = await orphaned(h)
+    // 第一次缺席从这一刻起算宽限（orphanSince），随后每拍节流重试
+    await h.desk.maintain()
+    h.clock.advance(11 * 60_000)
+    await h.desk.maintain()
+    const ticket = h.log.get(id)!
+    expect(ticket.status).toBe('blocked')
+    expect(ticket.note).toContain('停止重派')
+    expect(h.warnings.some((line) => line.includes('父会话缺席') && line.includes('action=blocked'))).toBe(true)
+
+    const declared = declaredKinds(h)
+    h.clock.advance(30 * 60_000)
+    await h.desk.maintain()
+    expect(declaredKinds(h)).toBe(declared)
+  })
+
+  it('orphanBlockMinutes=0：退回旧行为，一直重试不落 blocked', async () => {
+    const h = makeDesk({ config: { ...HAND_MANUAL, orphanBlockMinutes: 0 } })
+    const id = await orphaned(h)
+    h.clock.advance(60 * 60_000)
+    await h.desk.maintain()
+    const ticket = h.log.get(id)!
+    expect(ticket.status).toBe('running')
+    expect(ticket.phase).toBe('planned')
+    expect(h.warnings.some((line) => line.includes('父会话缺席') && line.includes('action=retry'))).toBe(true)
+  })
+})
+
 void tempDir

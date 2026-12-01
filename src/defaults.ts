@@ -69,6 +69,14 @@ export const MAX_QUEUED = 4
 /** worker 消失的宽限：正常重启不该把票收掉。 */
 export const FRESH_MINUTES = 2
 
+/**
+ * 发布会话不在活表时的宽限（分钟）：过了就停止重派、把票落成 blocked。
+ *
+ * 0 = 关闭兜底（退回改前行为：一直按 60 秒节流重试）。不设上限地重试过一次：
+ * t-mx38ly55-db4g 重派了 691 次、票一直停在 running+planned 没人改状态。
+ */
+export const ORPHAN_BLOCK_MINUTES = 10
+
 /** 同会话同目标同目录在这个窗口内重复开票，回原票。 */
 export const REPEAT_WINDOW_MINUTES = 10
 
