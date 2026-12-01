@@ -46,16 +46,37 @@ describe('工具面', () => {
     }
   })
 
-  it('dispatch_open 只要 goal/brief 两个必填参数，另加可选的 dir/origin，不暴露 intent/probe/workerId', () => {
+  it('dispatch_open 只要 goal/brief 两个必填参数，另加可选的 dir/origin/preset，不暴露 intent/probe/workerId', () => {
     const schema = (mountPlugin().definition('dispatch_open').parameters ?? {}) as {
       properties?: Record<string, unknown>
       required?: string[]
     }
-    expect(Object.keys(schema.properties ?? {}).sort()).toEqual(['brief', 'dir', 'goal', 'origin'])
+    expect(Object.keys(schema.properties ?? {}).sort()).toEqual(['brief', 'dir', 'goal', 'origin', 'preset'])
     expect(schema.properties).not.toHaveProperty('intent')
     // probe 开关随快路径一起删了：探路是每张票的必经流程，不是参数。
     expect(schema.properties).not.toHaveProperty('probe')
     expect([...(schema.required ?? [])].sort()).toEqual(['brief', 'goal'])
+  })
+
+  it('点名 preset：透传到 published 与子会话，presetSource=router，不经过分类器', async () => {
+    const host = mountPlugin()
+    const receipt = (await host.call('dispatch_open', {
+      goal: '读一下这几个文件，比一比哪份新',
+      brief: '比对文件',
+      preset: 't2',
+    })) as { id: string }
+    const published = lines(host).find((line) => line.kind === 'published' && line.id === receipt.id)!
+    expect(published.preset).toBe('t2')
+    expect(published.presetSource).toBe('router')
+    expect(host.subagents.spawned[0]!.agentPreset).toBe('t2')
+  })
+
+  it('点名不存在的 preset：开票直接报错，一张票都不写', async () => {
+    const host = mountPlugin()
+    await expect(
+      host.call('dispatch_open', { goal: '随便干点', brief: '随便', preset: 't9' }),
+    ).rejects.toThrow(/没有 t9 这个 preset/)
+    expect(lines(host)).toHaveLength(0)
   })
 
   it('worker 会话冒出来时三个票工具按 agent 层装：不走档位 allow 名单那一层', () => {

@@ -164,6 +164,11 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
             'Required: the one line the little screen shows under the ticket title — a short phrase, not a sentence. At most briefMaxColumns character columns (34 by default), a 汉字 counts 2, so about 17 汉字 is the ceiling. Empty, whitespace-only or punctuation-only is rejected.',
         },
         dir: { type: 'string', description: 'Working directory the 子会话 should use, if any.' },
+        preset: {
+          type: 'string',
+          description:
+            'Optional preset id to pin this ticket to (e.g. t7). Omit to let the desk classify the goal. A name the registry does not know is rejected, not silently replaced by the default.',
+        },
         origin: {
           type: 'string',
           enum: ['main', 'ego'],
@@ -213,6 +218,7 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
             goal: args.goal,
             brief: args.brief,
             ...(args.dir ? { dir: args.dir } : {}),
+            ...(typeof raw.preset === 'string' && raw.preset.trim() ? { preset: raw.preset.trim() } : {}),
             ...(requestIdOf(exec) ? { requestId: requestIdOf(exec) as string } : {}),
             ...(raw.origin ? { origin: raw.origin as TicketOrigin } : {}),
           },
