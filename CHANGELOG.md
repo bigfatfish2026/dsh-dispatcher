@@ -6,6 +6,10 @@
 
 ### Added
 
+票库可选 PostgreSQL 双写（`store.pg`，默认关）：`enabled: true` 时 `SqliteTicketStore` 外面包一层 `PgMirrorTicketStore`，读仍走 sqlite，写先同步落 sqlite 再按 `min(pg MAX(seq), sqlite MAX(seq))` 当水位异步把 events 行与 tickets 投影搬进 pg，事件、投影与 `lastSeq` 在同一个 pg 事务里提交。pg 连不上或写失败只记日志并按退避重试（同一错误不刷屏），重启后从水位继续追，不另建内存队列；`TicketBackend` 的 `location` / `changed` / `load` / `append` 签名与所有调用点不变。驱动是 node-postgres（新增依赖 `pg`），密码从 `store.pg.passwordFile` 的 `passwordKey` 读、不进日志。默认落点 `127.0.0.1:5433/dsh`、schema `dispatcher`、`~/pg.env`；CLI 只读票，不建镜像连接。驼峰列名（`ticketId` / `updatedAt` 等）在 SQL 里一律加引号，与既有 pg schema 对齐。
+
+Tests: 新增 `tests/pg-mirror.test.ts` 7 条（双写内容一致、pg 写失败不阻塞、重启按水位追赶、pg 完全不可用时读到写照常、工厂开关、密码读取与配置校验）；`tests/pg-mirror-live.test.ts` 默认跳过，`DSH_PG_LIVE=1` 时把真库逐行镜像到临时 schema 对账（也可 `DSH_PG_SCHEMA=dispatcher` 对生产镜像目标跑增量）。
+
 `dispatch_read` 新增参数 `maxChars`：每条报告的字符上限，默认**不裁**（不传就整段返回，按主人口径全文读入），传正数才按值截并在 `truncated` 里标着，传 `0` 或负数与不传同义。行数仍由 `limit` 管（默认 20）——几万字的长报告一行就回来，要收窄靠 `limit` 或显式给 `maxChars`。早先一版把默认定成每行 4000 字硬截、`maxChars: 0` 才放开，后来按主人口径改成默认不截、`maxChars` 作可选上限。
 
 提示段按「这段讲哪些工具」判，不再按段名拼。新增配置 `promptSectionFamilies`（段名 → 工具 glob 表，默认 11 行），`tool:bili-notify` 现在认得 `bili_mentions` / `bili_replies` / `bili_comment_reply`，`tool:jobs` 认得 `job_*`，`tool:workflow` 认得 `subagent`——这三段以前因为段名凑不出成员而永远剪不掉。表外的 `tool:<group>` 段照旧按前缀/后缀判，`mcp:<server>` 照旧按自己的命名空间判。

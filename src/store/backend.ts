@@ -2,6 +2,11 @@ import type { TicketEvent, TicketSnapshot } from '../store'
 import { DEFAULT_STORE_BACKEND } from '../defaults'
 import { JsonlTicketStore } from './jsonl'
 import { SqliteTicketStore } from './sqlite'
+import { PgMirrorTicketStore, createPgMirror } from './pg'
+import type { PgMirrorConfig } from './pg'
+
+export { PgMirrorTicketStore, createPgMirror }
+export type { PgMirrorConfig }
 
 /**
  * 票日志的后端契约。换 redis / sqlite 时按这五条验收，一条不过就别接：
@@ -77,6 +82,11 @@ export interface TicketBackendConfig {
    * tickets.db），所以默认落在同一个 dispatcher 目录里。
    */
   dbFile?: string
+  /**
+   * 第二份写：sqlite 仍是事实源与读路径，pg 只做异步镜像。
+   * 只对 sqlite 后端生效；`enabled` 不写等于关，行为跟没有这一栏一样。
+   */
+  pg?: PgMirrorConfig
 }
 
 /**
@@ -106,8 +116,15 @@ export function createTicketBackend(
   switch (name) {
     case 'jsonl':
       return new JsonlTicketStore(config.stateFile, log)
-    case 'sqlite':
-      return new SqliteTicketStore(resolveDbFile(config.stateFile, config.dbFile), log)
+    case 'sqlite': {
+      const sqlite = new SqliteTicketStore(resolveDbFile(config.stateFile, config.dbFile), log)
+      if (config.pg?.enabled) {
+        const mirrored = createPgMirror(sqlite, config.pg, log)
+        log?.(`[dispatcher] 票库双写开：${mirrored.location}`)
+        return mirrored
+      }
+      return sqlite
+    }
     case 'redis':
       throw new Error(
         `store.backend: 'redis' 还没实现，现在有 'jsonl'（默认）和 'sqlite'。接一个新后端就照 src/store/backend.ts 顶上那五条契约写一个 TicketBackend，再在 createTicketBackend 里加一行。`,

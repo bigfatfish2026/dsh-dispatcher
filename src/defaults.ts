@@ -19,6 +19,22 @@ export const DEFAULT_STORE_BACKEND = 'jsonl'
 /** `store.file` 默认空串 = 跟着 stateFile 换后缀（tickets.jsonl → tickets.db）。 */
 export const DEFAULT_STORE_FILE = ''
 
+/**
+ * pg 镜像落点：本机 pg 容器（127.0.0.1:5433，库 dsh，schema dispatcher）。
+ * `store.pg` 只覆盖写这几个默认值；`enabled` 不写等于关，行为与没有这一栏一样。
+ * 密码不在这里：从 `passwordFile` 的 `passwordKey` 读，默认 ~/pg.env。
+ */
+export const DEFAULT_PG_HOST = '127.0.0.1'
+export const DEFAULT_PG_PORT = 5433
+export const DEFAULT_PG_DATABASE = 'dsh'
+export const DEFAULT_PG_USER = 'postgres'
+export const DEFAULT_PG_SCHEMA = 'dispatcher'
+export const DEFAULT_PG_PASSWORD_FILE = '~/pg.env'
+export const DEFAULT_PG_PASSWORD_KEY = 'POSTGRES_PASSWORD'
+/** 镜像追赶间隔与单批行数：事件量约 87 秒一条，1 秒一拍足够，批量 200 行封顶。 */
+export const DEFAULT_PG_SYNC_MS = 1000
+export const DEFAULT_PG_BATCH_SIZE = 200
+
 /** 票面 brief 的默认列宽：一个汉字占两列，34 列 = 17 个汉字（小屏实测）。 */
 export const BRIEF_MAX_COLUMNS = 34
 

@@ -28,8 +28,8 @@ import type { TicketEvent, TicketSnapshot } from './events'
 /** 当前 schema 版本；改表结构就 +1，并在 `ensureSchema` 里写迁移。 */
 export const SCHEMA_VERSION = 1
 
-/** `tickets` 表的列。事件本体不在这里，这里只是折好的投影。 */
-const TICKET_COLUMNS = [
+/** `tickets` 表的列。事件本体不在这里，这里只是折好的投影。pg 镜像复用同一份列序。 */
+export const TICKET_COLUMNS = [
   'id',
   'title',
   'brief',
@@ -115,6 +115,20 @@ export function ensureSchema(db: DatabaseSync): void {
       `票库的 schema_version=${version} 比这版代码认识的 ${SCHEMA_VERSION} 新，别拿旧代码往上写。`,
     )
   }
+}
+
+/**
+ * `events` 表有没有 dsh-events 补出来的 `eventId` / `version` 两列。
+ *
+ * 表结构归 dsh-events 管（它建表、并在老五列库上 `ALTER TABLE` 补列）；
+ * dispatcher 自己的 DDL 只是「宿主没挂 dsh-events」时的兜底，只有五列。所以
+ * 镜像搬这两列前必须探测一次，不能假定列一定在。
+ */
+function eventMetaColumns(db: DatabaseSync): { eventId: boolean; version: boolean } {
+  const names = new Set(
+    (db.prepare('PRAGMA table_info(events)').all() as { name?: unknown }[]).map((row) => row.name),
+  )
+  return { eventId: names.has('eventId'), version: names.has('version') }
 }
 
 /** 读一条 meta；没有就是 undefined。 */
@@ -256,6 +270,8 @@ export class SqliteTicketStore implements TicketBackend {
   private readonly file: string
   private readonly log?: (message: string) => void
   private readonly db: DatabaseSync
+  /** 镜像能搬的两列在不在；老兜底库只有五列，缺的那列按 NULL/0 补。 */
+  private readonly eventMeta: { eventId: boolean; version: boolean }
   /** 上次 load()/append() 时的 `lastSeq:事件数`；变了说明别人写过。 */
   private signature = ''
   private observed = false
@@ -266,6 +282,7 @@ export class SqliteTicketStore implements TicketBackend {
     this.file = file
     this.log = log
     this.db = openDatabase(file)
+    this.eventMeta = eventMetaColumns(this.db)
     this.signature = this.currentSignature()
     this.observed = true
   }
@@ -404,6 +421,49 @@ export class SqliteTicketStore implements TicketBackend {
   /** 投影列投到第几条事件：迁移校验拿它和 `meta.lastSeq` 对。 */
   projectionSeq(id: string): number {
     return ticketSeq(this.db, id)
+  }
+
+  /**
+   * pg 镜像的游标来源：seq 大于 `seq` 的原始事件行，按 seq 升序。
+   * 返回的是库里的原始行（payload 还是 JSON 文本），不再过 `isTicketEvent`：
+   * 坏行由镜像自己跳过并把游标推过去，免得一条坏行卡住整条追赶。
+   *
+   * `eventId` / `version` 归 dsh-events 写：库里有列就取真值，兜底的五列库
+   * 没有这两列时给 NULL / 0（跟旧行为一致，镜像侧列默认值正好也是这两个）。
+   */
+  eventRowsSince(
+    seq: number,
+    limit = 500,
+  ): {
+    seq: number
+    ticketId: string
+    type: string
+    payload: string
+    ts: string
+    eventId: string | null
+    version: number
+  }[] {
+    const eventId = this.eventMeta.eventId ? '"eventId"' : 'NULL AS "eventId"'
+    const version = this.eventMeta.version ? 'version' : '0 AS version'
+    return this.db
+      .prepare(
+        `SELECT seq, ticketId, type, payload, ts, ${eventId}, ${version} FROM events WHERE seq > ? ORDER BY seq LIMIT ?`,
+      )
+      .all(seq, limit) as {
+      seq: number
+      ticketId: string
+      type: string
+      payload: string
+      ts: string
+      eventId: string | null
+      version: number
+    }[]
+  }
+
+  /** 事件表里实际的最大 seq；`meta.lastSeq` 可能落后，水位按这里的实际行算。 */
+  lastEventSeq(): number {
+    const row = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM events').get() as { seq?: unknown }
+    return typeof row?.seq === 'number' ? row.seq : 0
   }
 
   /** 暴露给迁移脚本的事务入口。 */

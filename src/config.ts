@@ -18,6 +18,15 @@ import {
   DEFAULT_STORE_BACKEND,
   DEFAULT_OUT_OF_SCOPE_ALLOW,
   DEFAULT_STORE_FILE,
+  DEFAULT_PG_BATCH_SIZE,
+  DEFAULT_PG_DATABASE,
+  DEFAULT_PG_HOST,
+  DEFAULT_PG_PASSWORD_FILE,
+  DEFAULT_PG_PASSWORD_KEY,
+  DEFAULT_PG_PORT,
+  DEFAULT_PG_SCHEMA,
+  DEFAULT_PG_SYNC_MS,
+  DEFAULT_PG_USER,
   FRESH_MINUTES,
   MAX_EXEC,
   MAX_QUEUED,
@@ -34,6 +43,7 @@ import type { CriteriaConfig } from './tickets/preset-catalog'
 import type { PromptSectionFamily } from './prompt'
 import { TOOL_NAMES } from './protocol'
 import type { TicketBackendName } from './store/backend'
+import type { PgMirrorConfig } from './store/pg'
 
 // Tunable configuration must be a Schemastery Schema, never a plain object:
 // the harness validates it at load time and fails loud on invalid values, and
@@ -194,6 +204,11 @@ export interface Config {
      * tickets.db）。相对路径按 DSH_HOME 解析。jsonl 后端不看这一栏。
      */
     file?: string
+    /**
+     * 第二份写：sqlite 仍是事实源与读路径，pg 只异步镜像事件与投影。
+     * 只对 sqlite 后端生效；`enabled` 不写等于关。
+     */
+    pg?: PgMirrorConfig
   }
   /**
    * 桌面快照文件：每次票变化后落一份只读 JSON，给桌宠这类不能每 2 秒 fork 一个
@@ -391,6 +406,49 @@ export const Config: Schema<Config> = Schema.object({
       .description(
         'SQLite database file. Empty means "next to the log": tickets.jsonl becomes tickets.db in the same directory. Relative paths resolve against the DSH home. Ignored by the jsonl backend.',
       ),
+    pg: Schema.object({
+      enabled: Schema.boolean()
+        .default(false)
+        .description(
+          'Second write: mirror ticket events and projections into PostgreSQL while sqlite stays the source of truth and the read path. Off by default; turning it on never changes what list/get return.',
+        ),
+      host: Schema.string().default(DEFAULT_PG_HOST).description('PostgreSQL host.'),
+      port: Schema.natural().default(DEFAULT_PG_PORT).description('PostgreSQL port.'),
+      database: Schema.string().default(DEFAULT_PG_DATABASE).description('PostgreSQL database name.'),
+      user: Schema.string().default(DEFAULT_PG_USER).description('PostgreSQL user.'),
+      schema: Schema.string()
+        .default(DEFAULT_PG_SCHEMA)
+        .description('Schema holding the mirror tables (tickets / events / meta). Plain identifier only.'),
+      passwordFile: Schema.string()
+        .default(DEFAULT_PG_PASSWORD_FILE)
+        .description(
+          'Credential file with KEY=VALUE lines; the password is read from passwordKey at startup and never logged. Relative paths resolve against the DSH home.',
+        ),
+      passwordKey: Schema.string()
+        .default(DEFAULT_PG_PASSWORD_KEY)
+        .description('Key inside passwordFile that holds the password.'),
+      syncMs: Schema.natural()
+        .min(100)
+        .default(DEFAULT_PG_SYNC_MS)
+        .description('How often the mirror catches up, in milliseconds. Writes also trigger a flush immediately.'),
+      batchSize: Schema.natural()
+        .min(1)
+        .default(DEFAULT_PG_BATCH_SIZE)
+        .description('Rows per mirror batch; keep it small enough that one transaction stays cheap.'),
+    })
+      .default({
+        enabled: false,
+        host: DEFAULT_PG_HOST,
+        port: DEFAULT_PG_PORT,
+        database: DEFAULT_PG_DATABASE,
+        user: DEFAULT_PG_USER,
+        schema: DEFAULT_PG_SCHEMA,
+        passwordFile: DEFAULT_PG_PASSWORD_FILE,
+        passwordKey: DEFAULT_PG_PASSWORD_KEY,
+        syncMs: DEFAULT_PG_SYNC_MS,
+        batchSize: DEFAULT_PG_BATCH_SIZE,
+      })
+      .description('PostgreSQL mirror settings; see store.pg. sqlite stays the read path while this is on.'),
   })
     .default({ backend: DEFAULT_STORE_BACKEND, file: DEFAULT_STORE_FILE })
     .description('Storage selection for the ticket log; see store.backend.'),

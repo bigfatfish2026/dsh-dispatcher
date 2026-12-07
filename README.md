@@ -26,6 +26,7 @@ dsh --profile <name> --dump-config | grep 'dsh-dispatcher'
 
 装完要重启实例才加载。票默认记在 `$DSH_HOME/dispatcher/tickets.jsonl`，一行一个事件，只追加。
 想换 SQLite 就在 config 里给 `store.backend: sqlite`（可选 `store.file` 指定库文件，不给就跟着日志换 `.db` 后缀），CLI 和进程内都按这一栏走；切换、校验、回滚与验收基线见 [docs/switch-to-sqlite.md](docs/switch-to-sqlite.md)。
+想再留一份到 PostgreSQL 就加 `store.pg.enabled: true`（默认落点 `127.0.0.1:5433/dsh` 的 `dispatcher` schema；密码从 `store.pg.passwordFile` 的 `passwordKey` 读，默认 `~/pg.env` 的 `POSTGRES_PASSWORD`）。双写期间 sqlite 仍是唯一事实源与读路径，pg 只异步补事件与投影：写失败只记日志、按 seq 水位退避重试，进程重启后接着补，`TicketBackend` 的同步接口一个都不改。
 
 ### 最小配置
 

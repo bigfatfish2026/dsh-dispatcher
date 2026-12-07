@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config } from '../config'
 import { createTicketBackend, resolveStateFile } from '../store'
+import { PgMirrorTicketStore } from '../store/pg'
 import { createTicketEventPublisher } from '../store/bus'
 import type { TicketEventPublisher, TicketEventsService } from '../store/bus'
 import { TicketLog } from '../store/log'
@@ -39,14 +40,33 @@ export function installStore(ctx: Context, config: Config, deps: StoreInstallerD
   // 第四道口是 dsh-events：服务在、后端也支持「外部落库 + 只补投影」时，
   // 事件走 publish、类型在这里注册；服务不在就整条退回直写，行为跟以前一样。
   // 这是硬要求：dsh-events 没挂载时票台必须完全照旧。
+  // pg 镜像：只对 sqlite 后端生效，enabled 才建连接池；密码从 passwordFile 读，
+  // 相对路径按 DSH_HOME 解析。pg 挂了不影响票台（见 store/pg.ts）。
+  const pg = config.store?.pg
+  const pgConfig = pg?.enabled
+    ? {
+        ...pg,
+        passwordFile: pg.passwordFile ? resolveStateFile(pg.passwordFile) : undefined,
+      }
+    : undefined
   const backend = createTicketBackend(
     {
       backend: config.store?.backend,
       stateFile: resolveStateFile(config.stateFile),
       dbFile: config.store?.file ? resolveStateFile(config.store.file) : undefined,
+      pg: pgConfig,
     },
     warn,
   )
+  // dispose 时把镜像的定时器、最后一次追赶、连接池和主库一起收掉（close 幂等）。
+  if (backend instanceof PgMirrorTicketStore) {
+    ctx.effect(
+      () => () => {
+        void backend.close().catch(() => {})
+      },
+      'dsh-dispatcher.pg-mirror-close',
+    )
+  }
   // 惰性探测：dsh-events 可能比 dispatcher 晚 apply（loader 并发，行序不保证），
   // 所以 apply 时探到的「没有」不能定终身。每次 commit 再问一次：拿到服务就换
   // 发布器，服务没了就清缓存回直写。

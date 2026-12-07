@@ -22,6 +22,8 @@ import type {
 export { createTicketBackend, resolveDbFile } from './store/backend'
 export { JsonlTicketStore } from './store/jsonl'
 export { SqliteTicketStore } from './store/sqlite'
+export { PgMirrorTicketStore, PostgresSink, createPgMirror } from './store/pg'
+export type { PgEventRow, PgMirrorConfig, PgProjection, PgSink } from './store/pg'
 export type { TicketBackend, TicketBackendConfig, TicketBackendName } from './store/backend'
 export type {
   ActionLogEntry,
