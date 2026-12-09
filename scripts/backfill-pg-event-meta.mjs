@@ -16,17 +16,19 @@
  * 密码只从凭据文件按键取，不进日志、不进输出。
  */
 import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import pg from 'pg'
 
 const DEFAULTS = {
-  db: '~/.dsh/dispatcher/tickets.db',
+  db: join(homedir(), '.dsh', 'dispatcher', 'tickets.db'),
   host: '127.0.0.1',
   port: 5433,
   database: 'dsh',
   user: 'postgres',
   schema: 'dispatcher',
-  passwordFile: '~/pg.env',
+  passwordFile: join(homedir(), 'pg.env'),
   passwordKey: 'POSTGRES_PASSWORD',
   batch: 1000,
   check: 5,

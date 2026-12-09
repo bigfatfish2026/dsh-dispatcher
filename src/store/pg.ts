@@ -20,6 +20,8 @@
  * 镜像；双写窗口内对账按 seq 做集合差，不需要逐条同步确认。
  */
 import { readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import pg from 'pg'
 import { TICKET_COLUMNS, projectionRow } from './sqlite'
 import type { TicketBackend } from './backend'
@@ -95,7 +97,7 @@ export const DEFAULT_PG_MIRROR: ResolvedPgMirror = {
   database: 'dsh',
   user: 'postgres',
   schema: 'dispatcher',
-  passwordFile: '~/pg.env',
+  passwordFile: join(homedir(), 'pg.env'),
   passwordKey: 'POSTGRES_PASSWORD',
   syncMs: 1000,
   batchSize: 200,

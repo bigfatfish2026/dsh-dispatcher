@@ -9,13 +9,15 @@
  * 读，不进日志、不进断言消息。
  */
 import { DatabaseSync } from 'node:sqlite'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import pg from 'pg'
 import { PgMirrorTicketStore, PostgresSink, readPassword, resolvePgMirrorConfig } from '../src/store/pg'
 import { SqliteTicketStore } from '../src/store/sqlite'
 
 const LIVE = process.env.DSH_PG_LIVE === '1'
-const SOURCE = process.env.DSH_PG_SOURCE_DB ?? '~/.dsh/dispatcher/tickets.db'
+const SOURCE = process.env.DSH_PG_SOURCE_DB ?? join(homedir(), '.dsh', 'dispatcher', 'tickets.db')
 /** 默认用临时 schema；显式给 `dispatcher` 就是对生产镜像目标跑增量对账，不 DROP。 */
 const SCHEMA = process.env.DSH_PG_SCHEMA ?? `dispatcher_verify_${process.pid}`
 

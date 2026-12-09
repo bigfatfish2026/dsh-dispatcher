@@ -9,6 +9,8 @@
  * 边界：这里只放**可被 cordis 配置覆盖**的默认值；协议常量（事件名、工具名、
  * status/phase、写类工具）在 `protocol.ts`，不许配置覆盖。
  */
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
 /** 票日志默认位置；相对路径按 DSH_HOME 解析。 */
 export const DEFAULT_STATE_FILE = 'dispatcher/tickets.jsonl'
@@ -29,7 +31,7 @@ export const DEFAULT_PG_PORT = 5433
 export const DEFAULT_PG_DATABASE = 'dsh'
 export const DEFAULT_PG_USER = 'postgres'
 export const DEFAULT_PG_SCHEMA = 'dispatcher'
-export const DEFAULT_PG_PASSWORD_FILE = '~/pg.env'
+export const DEFAULT_PG_PASSWORD_FILE = join(homedir(), 'pg.env')
 export const DEFAULT_PG_PASSWORD_KEY = 'POSTGRES_PASSWORD'
 /** 镜像追赶间隔与单批行数：事件量约 87 秒一条，1 秒一拍足够，批量 200 行封顶。 */
 export const DEFAULT_PG_SYNC_MS = 1000

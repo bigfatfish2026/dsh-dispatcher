@@ -335,7 +335,7 @@ describe('dispatch_read', () => {
  * auto 报告走 `desk.appendReport`，不经过这里。
  */
 describe('dispatch_report 字数上限', () => {
-  const BASE = '~/fatfish/plugins/dsh-dispatcher'
+  const BASE = '/home/dev/fatfish/plugins/dsh-dispatcher'
   const LIMIT = 400
   const count = (text: string): number => Array.from(text).length
 

@@ -1,5 +1,5 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -206,7 +206,7 @@ describe('pg 配置与凭据', () => {
       port: 5433,
       database: 'dsh',
       schema: 'dispatcher',
-      passwordFile: '~/pg.env',
+      passwordFile: join(homedir(), 'pg.env'),
       passwordKey: 'POSTGRES_PASSWORD',
     })
     expect(() => resolvePgMirrorConfig({ schema: 'bad schema' })).toThrow(/不是合法标识符/)
