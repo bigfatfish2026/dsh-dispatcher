@@ -5,7 +5,7 @@
 #                                  [--db <库路径>] [--jsonl <日志路径>]
 #                                  [--service dsh-example] [--since <时间>] [--skip-log]
 #
-# 核对项（对应 docs/switch-to-sqlite.md 的 g）：
+# 核对项（对应已归档 runbook ~/fatfish/backups/switch-to-sqlite.md 的 g）：
 #   1. profile 的 store.backend 已经是 sqlite；
 #   2. 库文件存在、CLI 能通过默认配置读到；
 #   3. 票数、未结票数、状态计数与切换前逐票一致（时间派生字段除外）；
