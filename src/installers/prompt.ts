@@ -100,10 +100,13 @@ export function installPromptGuard(ctx: Context, config: Config, deps: PromptGua
     const text = deps.sweepFacts.text()
     if (!text) return assembled
     // interpolate: false —— 票的 brief 是自由文本，别让 {{…}} 被当成提示词变量。
+    // order 必填：PromptContext 要求有限数字，宿主只在 service.context() 注册时校验；
+    // 这条走 waterfall 追加，缺 order 会以 NaN 参与排序（先前一直这么混着）。
+    // 130 = 内置运行上下文（100–120）之后、宿主源码快照（200）之前。
     const contexts = Array.isArray(assembled.contexts) ? assembled.contexts : []
     return {
       ...assembled,
-      contexts: [...contexts, { name: 'dispatcher:sweep', text, interpolate: false }],
+      contexts: [...contexts, { name: 'dispatcher:sweep', order: 130, text, interpolate: false }],
     }
   })
 

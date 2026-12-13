@@ -30,6 +30,8 @@ Tests: 新增 `tests/pg-mirror.test.ts` 7 条（双写内容一致、pg 写失�
 
 ### Fixed
 
+`dispatcher:sweep` 运行时上下文补上 `order: 130`：`PromptContext` 要求有限数字，这条从 waterfall 追加、绕过了 `systemPrompt.context()` 的注册校验，缺 order 时以 `NaN` 参与排序（现在靠「追加在最后、不再排序」才没露馅）。130 落在内置运行上下文（100–120）之后、宿主源码快照（200）之前；不改变当前快照顺序。`tests/sweep-snapshot.test.ts` 与 `tests/main-session.test.ts` 照旧按名字取 `.text`，全量 84 文件 1032 条全绿。
+
 `dispatch_declare` 回执的 `resources` 少算：只合计了 `intent.impact` 的 paths / services / remotes 三栏，顶层 `intent.writes` / `intent.reads` 一条没算——子会话声明了写入边界，回执照样报 `resources: 0`，看起来像声明没落进去。现在四栏一起合计（writes / reads 取自 `intent` 顶层），`scanResources` 那道校验仍只做校验、不参与计数。沿用票上旧 intent 的场景仍按入参计数，口径待定。
 
 收工对账把已声明的只读路径误报成越界：`dispatch_touch` 只收一个扁平 `paths`，这一轮读过的文件也一起报上来，而关票时只拿 `touched` 减 `intent.writes`，于是只读调研票收工时整轮读过的源码都被记成「动了没声明的资源」（一张只读调研票一次报了 9 处）。`outOfScopePaths` 现在同时减掉 `intent.reads`，与 writes 共用同一套归一化和目录边界判定，只报「既不在 writes 也不在 reads 里」的路径；没声明 reads 的老票口径不变，真写了没声明过的文件仍然照报。
