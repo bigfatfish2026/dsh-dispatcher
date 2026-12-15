@@ -48,9 +48,14 @@ export function installRestrict(ctx: Context, config: Config, deps: RestrictInst
       return tools?.get?.(name)
     },
     names(): readonly string[] {
-      const tools = (ctx as { tools?: { schemas?: () => readonly { name: string }[] } }).tools
+      const tools = (ctx as {
+        tools?: { schemas?: () => readonly { name: string }[]; getAll?: () => readonly { name: string }[] }
+      }).tools
       try {
-        return (tools?.schemas?.() ?? []).map((schema) => schema.name)
+        // dsh-tools 0.3.0-rc.1 起 schemas 被删，公开读口只剩 getAll（不带 scope =
+        // 全局视角）；少了这档，visibleSurface 拿到的全局名单恒为空，工具面算不出来。
+        const listed = tools?.schemas?.() ?? tools?.getAll?.() ?? []
+        return listed.map((schema) => schema.name)
       } catch {
         return []
       }

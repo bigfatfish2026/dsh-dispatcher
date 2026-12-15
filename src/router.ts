@@ -198,6 +198,8 @@ interface ScopedTools {
 interface SchemaTools {
   definitions?(scope?: unknown): readonly { name?: unknown }[] | undefined
   schemas?(scope?: unknown): readonly { name?: unknown }[] | undefined
+  /** dsh-tools 0.3 起的公开读口：scope 的注册项（影子与 restriction 之后）。 */
+  getAll?(scope?: unknown): readonly { name?: unknown }[] | undefined
 }
 
 /** The `agent.ctx` slice {@link visibleSurface} reads. */
@@ -253,7 +255,19 @@ function readSchemas(tools: SchemaTools, scope: unknown): readonly { name?: unkn
       const listed = schemas.call(tools, scope)
       if (listed !== undefined) return listed
     }
-    if (typeof definitions === 'function') return definitions.call(tools, scope)
+    if (typeof definitions === 'function') {
+      const listed = definitions.call(tools, scope)
+      if (listed !== undefined) return listed
+    }
+    // dsh-tools 0.3.0-rc.1 删了 schemas / definitions，公开读口只剩 getAll：
+    // 它返回「影子与 restriction 之后」的注册项，正是模型这一步收到的 schema
+    // （dsh-agent-loop 的 ToolStep.capture 就是 tools.getAll(agent)）。
+    // 少了这一档，本机会走 visibleSurface，而它的全局名单也来自已删的 schemas，
+    // 结果 surface 恒为空 → pruneVerdict 当「不知道」不剪，工具说明段原样留着。
+    if (typeof tools.getAll === 'function') {
+      const listed = tools.getAll.call(tools, scope)
+      if (Array.isArray(listed)) return listed
+    }
   } catch {
     // A registry mid-reload throws: treat it as "no answer for this scope".
   }

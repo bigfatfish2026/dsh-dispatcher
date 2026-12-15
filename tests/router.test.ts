@@ -816,6 +816,19 @@ describe('sentSurface', () => {
     expect([...(sentSurface({ ctx: { tools: onlyDefinitions } }) ?? [])]).toEqual(['from_definitions'])
   })
 
+  it('falls back to getAll when the host has neither schemas nor definitions', () => {
+    // dsh-tools 0.3.0-rc.1: schemas / definitions 都没有，模型这一步收到的清单只能问 getAll。
+    const asked: unknown[] = []
+    const onlyGetAll = {
+      getAll: (scope?: unknown) => {
+        asked.push(scope)
+        return [{ name: 'from_getall' }]
+      },
+    }
+    expect([...(sentSurface({ ctx: { tools: onlyGetAll } }) ?? [])]).toEqual(['from_getall'])
+    expect(asked).toHaveLength(1)
+  })
+
   it('answers undefined for a host with neither API, and for a throwing one', () => {
     expect(sentSurface({ ctx: { tools: { get: () => ({ name: 'bash' }) } } })).toBeUndefined()
     expect(sentSurface({ ctx: {} })).toBeUndefined()
