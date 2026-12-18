@@ -8,9 +8,11 @@
  *
  * 也没有第二条队列：`serialize` 就是这个文件里那条 `ticketQueue`，desk 拿着它跑。
  */
+import { createRequire } from 'node:module'
 import type { Context } from '@deepseek-ai/cordis'
 import { Config, DEFAULT_HANDOFF_POLICY } from './config'
 import type { Config as ConfigShape } from './config'
+import { TOOL_NAMES } from './protocol'
 import type { WorkerTicketTools } from './tickets/worker-tools'
 import type { SweepDriver } from './tickets/sweep-driver'
 import { installTools } from './installers/tools'
@@ -25,6 +27,23 @@ import type { PresetRegistryLike } from './preset-face'
 
 export const name = 'dsh-dispatcher'
 export const inject = ['tools', 'agents']
+
+/**
+ * 本包版本，日志里报：`[dispatcher] loaded v2.3.0 tools=11`。
+ *
+ * 单一来源是包根的 `package.json`（构建不改写它）：`src/index.ts` 与产出的
+ * `lib/index.js` 都只比包根深一层，`../package.json` 两种跑法（vitest 直跑源码、
+ * 宿主加载产物）都指得到，不另立一份常量跟着发版手改。读不到就写 unknown——
+ * 一行日志不许装配失败。
+ */
+const VERSION = ((): string => {
+  try {
+    const pkg = createRequire(import.meta.url)('../package.json') as { version?: unknown }
+    return typeof pkg.version === 'string' && pkg.version ? pkg.version : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+})()
 
 // Re-export the schema so the loader can validate this plugin's config.
 export { Config }
@@ -115,6 +134,11 @@ export { intentPlanLines } from './tools-shared'
  *   rule2 要跑命令却没 bash）。驳回不建票、不派活，票面和事件里都看不到，日志
  *   不进 journal 就等于没发生（2026-12-18 t-mxsg6ix9）。只有真驳回才走这里，
  *   正常开票/派活不经过，不刷屏。
+ * - `[dispatcher] loaded ` / `[dispatcher] disposed`：装载与卸载各一行，一次装配
+ *   只写一次，不刷屏。2026-12-18 插件整个掉出装配树六小时，`dispatch_*` 全 unknown、
+ *   提示词钩子也失效，journald 里连一句「它曾经在」都没有（加载失败不写 journald）；
+ *   有了这两行，`journalctl --user -u dsh-qqbot | grep 'dispatcher] loaded'` 就能看出
+ *   现在这一版到底在不在、装的是哪一版（t-mxsuz7zp-t55h）。
  *
  * 判据是文案前缀，不是调用点：调用点散在 router / installer 里，改前缀比传
  * 一个新参数进每一层便宜，而这些行本来就该被 grep。
@@ -127,6 +151,8 @@ const STDERR_MARKERS: readonly string[] = [
   '[dispatcher] registry.names()',
   '[dispatcher] 选档驳回',
   '[dispatcher] 执行轮选档驳回',
+  '[dispatcher] loaded ',
+  '[dispatcher] disposed',
 ]
 
 /** 这条日志要不要同时写 stderr。 */
@@ -167,6 +193,26 @@ export function apply(ctx: Context, config: ConfigShape): void {
   const debug = (message: string): void => {
     if (typeof logger?.debug === 'function') logger.debug.call(logger, message)
   }
+
+  /**
+   * 装载/卸载的两行：进 journald 的「它在不在」。
+   *
+   * 装载这行打在**所有安装器之前**：装配半路抛错时，journal 里留下的是
+   * 「loaded 了、后面没有 disposed」这种能对上的痕迹，而不是一片空白——2026-12-18
+   * 那次事故就是一片空白（见 STDERR_MARKERS 的说明）。工具数取 `TOOL_NAMES` 的
+   * 条数：这张表是协议的一部分，跟真正注册下去的工具一一对应，不必等安装器返回。
+   *
+   * 卸载这行走 `ctx.effect`（cordis 的插件契约里没有 `dispose` 导出，注册即
+   * effect），而且紧跟着装载那行注册：disposer 按注册倒序跑，它排在最后，
+   * 「disposed」才是所有归零动作之后那一句。
+   */
+  info(`[dispatcher] loaded v${VERSION} tools=${Object.keys(TOOL_NAMES).length}`)
+  ctx.effect(
+    () => () => {
+      info('[dispatcher] disposed')
+    },
+    'dsh-dispatcher.lifecycle',
+  )
 
   /**
    * 巡检出口的闸：只有主会话收票台近况与唤醒。

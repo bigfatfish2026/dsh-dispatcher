@@ -59,6 +59,13 @@ describe('mirrorsToStderr', () => {
     ).toBe(true)
   })
 
+  // 2026-12-18：插件整个掉出装配树六小时，journald 里连一句「它曾经在」都没有。
+  // 装载/卸载这两行是唯一能 grep 到的「在不在」。
+  it('白名单：装载与卸载各一行', () => {
+    expect(mirrorsToStderr('[dispatcher] loaded v2.3.0 tools=11')).toBe(true)
+    expect(mirrorsToStderr('[dispatcher] disposed')).toBe(true)
+  })
+
   it('白名单外：量大的 warn 只走 logger', () => {
     expect(mirrorsToStderr('[dispatcher] allowedPresets 里有注册表没有的档：t9（这几档永远选不到）')).toBe(false)
     expect(mirrorsToStderr('[dispatcher] router whitelist dropped 1 name(s)')).toBe(false)
