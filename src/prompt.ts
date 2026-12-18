@@ -347,6 +347,30 @@ export function pruneToolSections(
   return { assembly: { ...assembly, sections }, removed }
 }
 
+/**
+ * One line for one pruned batch: count by section name instead of listing the
+ * same names again on every assembly.
+ *
+ * `system-prompt/assemble` runs on every step and the prune verdict does not
+ * change inside a session, so the old per-assembly line repeated one sentence
+ * 90+ times (2026-12-18 audit: 98 lines, 5 kinds). Counting keeps the useful
+ * part — which sections went, how many, how many kinds — and drops the repeats.
+ *
+ * Sections are counted, not families: `tool:bash` twice is two sections and the
+ * line has to say so. Entries are sorted by count then name, so two passes over
+ * the same batch produce the same signature and the second one stays quiet.
+ */
+function prunedLine(removed: readonly string[], what: string): { line: string; signature: string } {
+  const counts = new Map<string, number>()
+  for (const name of removed) counts.set(name, (counts.get(name) ?? 0) + 1)
+  const entries = [...counts].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
+  const detail = entries.map(([name, count]) => (count > 1 ? `${name}×${count}` : name)).join(', ')
+  return {
+    line: `[dispatcher] pruned ${removed.length} ${what}，${entries.length} 种：${detail}`,
+    signature: `${what}\n${entries.map(([name, count]) => `${name}×${count}`).join('\n')}`,
+  }
+}
+
 /** The narrow slice of a scoped agent context this module installs into. */
 interface PromptScope {
   effect(callback: () => () => void, label?: string): unknown
@@ -372,9 +396,10 @@ interface PromptFilterOptions {
   /** Passed through to {@link pruneToolSections}; see {@link PruneOptions}. */
   dropAllToolSections?: boolean
   /**
-   * Say which sections went on every assembly, not once per binding. On by
-   * default: the pass runs every step, and a once-only line is how this went
-   * quiet for weeks.
+   * Say a batch the first time it is pruned, not on every assembly of the same
+   * batch. On by default: a changed batch still logs at once, and an unchanged
+   * one is the same sentence over and over. Off means once per binding, even
+   * when the batch changes.
    */
   logEach?: boolean
   /** The effect label this pass is armed under; main and worker stay apart. */
@@ -420,6 +445,9 @@ export function bindPromptFilter(
   ) => () => void
   const logEach = options.logEach !== false
   let announced = false
+  // 上一行说的是哪一批。装配每拍都跑、裁剪结论一轮内不变，同一批再打一遍只是
+  // 同一句话重复（2026-12-18 审计：98 行、5 种）。批次变了才算新信息。
+  let saidBatch: string | undefined
   let stop: (() => void) | undefined
   scope.effect(
     () => {
@@ -439,11 +467,15 @@ export function bindPromptFilter(
           ...(options.families !== undefined ? { families: options.families } : {}),
           surface,
         })
-        if (removed.length > 0 && (logEach || !announced)) {
-          announced = true
+        if (removed.length > 0) {
           const what =
             options.dropAllToolSections === true ? 'tool sections from a worker prompt' : 'sections for hidden tools'
-          options.log?.(`[dispatcher] pruned ${removed.length} ${what}: ${removed.join(', ')}`)
+          const { line, signature } = prunedLine(removed, what)
+          if (logEach ? signature !== saidBatch : !announced) {
+            announced = true
+            saidBatch = signature
+            options.log?.(line)
+          }
         }
         return pruned
       })

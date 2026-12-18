@@ -383,7 +383,7 @@ export interface Config {
   workerPromptPrune: boolean
   /** Section name → the tools that section explains; see {@link DEFAULT_PROMPT_SECTION_FAMILIES}. */
   promptSectionFamilies: PromptSectionFamily[]
-  /** Say which sections the prune pass dropped on every assembly, not once. */
+  /** Say which sections the prune pass dropped, once per batch instead of every assembly. */
   promptPruneLog: boolean
   /** Script that pushes one line of text to the person on QQ. */
   notifyScript: string
@@ -777,7 +777,7 @@ export const Config: Schema<Config> = Schema.object({
   promptPruneLog: Schema.boolean()
     .default(true)
     .description(
-      'Log which tool sections the prune pass dropped on every assembly, not once per session. The dispatcher logger does not reach journald, so the line also goes to stderr.',
+      'Log which tool sections the prune pass dropped: one line per pruned batch, aggregated by section name, and an assembly that prunes the same batch again stays quiet. A changed batch logs a new line; false logs only the first batch of a binding. The dispatcher logger does not reach journald, so the line also goes to stderr.',
     ),
   notifyScript: Schema.string()
     .default(process.env.DSH_NOTIFY_SCRIPT ?? '')

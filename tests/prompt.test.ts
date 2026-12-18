@@ -501,19 +501,63 @@ describe('installPromptFilter', () => {
     expect(names(out)).toContain('dispatcher:handoff')
   })
 
-  it('says so on every assembly, so a quiet pass is visible as a quiet pass', async () => {
+  it('同一批只打一行：连续几轮装配不重复，条数与种类对得上', async () => {
     const { scope, hooks, messages, log } = fakeScope()
     installPromptFilter(scope, { allow: DEFAULT_ROUTER_TOOLS, surface: () => VISIBLE, log })
     const assembly = mainSessionAssembly()
     await hooks[0](assembly, {}, () => Promise.resolve(assembly))
     await hooks[0](assembly, {}, () => Promise.resolve(assembly))
+    await hooks[0](assembly, {}, () => Promise.resolve(assembly))
     const lines = messages.filter((line) => line.includes('pruned'))
-    expect(lines).toHaveLength(2)
-    expect(lines[0]).toContain('tool:browser')
+    expect(lines).toHaveLength(1)
+    // 这一行要看得出剪了什么、几类：总条数 + 种类数 + 逐段名。
+    const pruned = pruneToolSections(assembly, { surface: VISIBLE })
+    expect(pruned.removed.length).toBeGreaterThan(1)
+    expect(lines[0]).toContain(`pruned ${pruned.removed.length} `)
+    expect(lines[0]).toContain(`，${new Set(pruned.removed).size} 种：`)
+    for (const name of pruned.removed) expect(lines[0]).toContain(name)
     expect(lines[0]).toMatch(/^\[dispatcher\] pruned \d+ /)
   })
 
-  it('falls back to once when logEach is turned off', async () => {
+  it('批次没变不重打：段顺序换了也不打，多剪一段才再打一行', async () => {
+    const { scope, hooks, messages, log } = fakeScope()
+    installPromptFilter(scope, { allow: DEFAULT_ROUTER_TOOLS, surface: () => VISIBLE, log })
+    const first = mainSessionAssembly()
+    await hooks[0](first, {}, () => Promise.resolve(first))
+    // 顺序变了但批次没变：签名按段名计数排过序，不该再打。
+    const reordered = { ...first, sections: [...first.sections].reverse() }
+    await hooks[0](reordered, {}, () => Promise.resolve(reordered))
+    expect(messages.filter((line) => line.includes('pruned'))).toHaveLength(1)
+    // 多一个剪得掉的段：批次变了，再打一行，且这行带着新段。
+    const grown = {
+      ...first,
+      sections: [...first.sections, { name: 'tool:jobs', order: 999, text: 'Use job_output to read a background job.' }],
+    }
+    await hooks[0](grown, {}, () => Promise.resolve(grown))
+    const lines = messages.filter((line) => line.includes('pruned'))
+    expect(lines).toHaveLength(2)
+    expect(lines[1]).toContain('tool:jobs')
+    expect(lines[1]).toContain('tool:browser')
+  })
+
+  it('同一段名重复剪掉时按段名计数，a×2 而不是列两遍', async () => {
+    const { scope, hooks, messages, log } = fakeScope()
+    installPromptFilter(scope, { allow: DEFAULT_ROUTER_TOOLS, surface: () => VISIBLE, log })
+    const assembly: PromptAssembly = {
+      tools: [...VISIBLE].map((name) => ({ name })),
+      sections: [
+        { name: 'harness:identity', text: 'You are an AI agent.' },
+        { name: 'tool:browser', text: 'Use browser_navigate.' },
+        { name: 'tool:browser', text: 'Use browser_snapshot.' },
+      ],
+    }
+    await hooks[0](assembly, {}, () => Promise.resolve(assembly))
+    const line = messages.find((message) => message.includes('pruned'))!
+    expect(line).toContain('pruned 2 ')
+    expect(line).toContain('，1 种：tool:browser×2')
+  })
+
+  it('logEach 关掉：整个绑定只打第一行，批次变了也不再打', async () => {
     const { scope, hooks, messages, log } = fakeScope()
     installPromptFilter(scope, {
       allow: DEFAULT_ROUTER_TOOLS,
@@ -523,7 +567,11 @@ describe('installPromptFilter', () => {
     })
     const assembly = mainSessionAssembly()
     await hooks[0](assembly, {}, () => Promise.resolve(assembly))
-    await hooks[0](assembly, {}, () => Promise.resolve(assembly))
+    const grown = {
+      ...assembly,
+      sections: [...assembly.sections, { name: 'tool:jobs', order: 999, text: 'Use job_output.' }],
+    }
+    await hooks[0](grown, {}, () => Promise.resolve(grown))
     expect(messages.filter((line) => line.includes('pruned'))).toHaveLength(1)
   })
 
