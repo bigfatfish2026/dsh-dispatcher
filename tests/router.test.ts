@@ -225,6 +225,46 @@ describe('installRouter', () => {
   })
 })
 
+// The read that feeds `visibleSurface` must not fail silently: an empty answer
+// means every tool looks absent, so the prune pass keeps sections for tools the
+// session may not have — and without a log line there is nothing to grep when
+// someone asks why. The pass still has to run on the empty table.
+describe('globalToolNames', () => {
+  it('logs the error and falls back to an empty table', async () => {
+    const fake = fakeAgent({ registered: [...DEFAULT_ROUTER_TOOLS] })
+    const outcome = installRouter(
+      fake.agent,
+      {
+        allow: DEFAULT_ROUTER_TOOLS,
+        escapeFile: join(tempDir(), 'no-restrict'),
+        log: fake.log,
+        registry: {
+          get: () => undefined,
+          names: () => {
+            throw new Error('boom-names')
+          },
+        },
+      },
+      new WeakSet(),
+    )
+    expect(outcome).toBe('installed')
+    const assembly = {
+      tools: [{ name: 'bash' }],
+      sections: [
+        { name: 'harness:identity', text: 'You are an AI agent powered by DeepSeek Harness.' },
+        { name: 'tool:bash', text: 'Check the exit code on every bash result.' },
+      ],
+    }
+    // The hook reads the surface on assembly — that is where the registry throw lands.
+    const pruned = await fake.hooks[0](assembly, undefined, async () => assembly)
+    expect(fake.messages.join('\n')).toContain('[dispatcher] globalToolNames 读取失败，返回空表：boom-names')
+    // Empty table means "nothing is visible": the section for `bash` (not in the
+    // whitelist) is kept rather than dropped, which is only true while the
+    // fallback stays an empty list.
+    expect(pruned.sections.map((section) => section.name)).toEqual(['harness:identity', 'tool:bash'])
+  })
+})
+
 // The bug this pins down: the whitelist used to be decided once, at install
 // time. A tool plugin that registered later — another plugin sits after
 // dsh-dispatcher in the load order — was dropped from the allow list and never

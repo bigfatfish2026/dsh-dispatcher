@@ -106,11 +106,21 @@ export { intentPlanLines } from './tools-shared'
  * - `[dispatcher] 命令判定`：同一类毛病在命令判定上的翻版——判定永远退回关键词表，
  *   守卫就按词表驳回要跑命令的档（2026-11-24 t-mwuus0y2）。前缀见
  *   `tickets/classify-command.ts` 的 `COMMAND_JUDGE_LOG`。
+ * - `[dispatcher] globalToolNames` / `[dispatcher] registry.names()`：全局工具名单的
+ *   读口抛错时，日志里就只剩「返回空表」这一句（2026-12-16 t-mxq6piwb-nuh9）；名单
+ *   一空，工具面就算不出来，落不了台只能事后猜。两条分开写，别收成整个
+ *   `[dispatcher]`：白名单重装、worker deny 这类每会话一次的行不值得再抄一份。
  *
  * 判据是文案前缀，不是调用点：调用点散在 router / installer 里，改前缀比传
  * 一个新参数进每一层便宜，而这些行本来就该被 grep。
  */
-const STDERR_MARKERS: readonly string[] = ['[dispatcher] pruned ', '[dispatcher] 分类器', '[dispatcher] 命令判定']
+const STDERR_MARKERS: readonly string[] = [
+  '[dispatcher] pruned ',
+  '[dispatcher] 分类器',
+  '[dispatcher] 命令判定',
+  '[dispatcher] globalToolNames',
+  '[dispatcher] registry.names()',
+]
 
 /** 这条日志要不要同时写 stderr。 */
 export function mirrorsToStderr(message: string): boolean {
@@ -118,9 +128,9 @@ export function mirrorsToStderr(message: string): boolean {
 }
 
 /**
- * 记一条 `[dispatcher]` 日志：一律进 logger，`pruned` 那一类再进 stderr。
+ * 记一条 `[dispatcher]` 日志：一律进 logger，白名单里的那几类再抄一份进 stderr。
  *
- * stderr 由 journald 收，所以 `journalctl --user -u dsh-qqbot | grep pruned`
+ * stderr 由 journald 收，所以 `journalctl --user -u dsh-qqbot | grep dispatcher`
  * 能看见；写不出去（桩进程、已关的管道）就当没写，日志不许影响装配。
  */
 function say(logger: ((message: string) => void) | undefined, message: string): void {

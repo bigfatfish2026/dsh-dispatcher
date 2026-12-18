@@ -6,7 +6,8 @@ import { mirrorsToStderr } from '../src/index'
  * 本机 `ctx.logger` 不落 journald，能不能 `journalctl | grep` 到全看这里。
  *
  * 两个方向都要钉住：白名单里的必须进（否则又静默几周），白名单外的必须不进
- * （否则 journal 被白名单重装、worker deny 这类刷屏灌满）。
+ * （否则 journal 被白名单重装、worker deny 这类刷屏灌满）。判据是精确前缀，
+ * 不是整个 `[dispatcher]`：后者会把上面这些每会话一次的行一并抄进 stderr。
  */
 describe('mirrorsToStderr', () => {
   afterEach(() => {
@@ -38,11 +39,28 @@ describe('mirrorsToStderr', () => {
     expect(mirrorsToStderr('[dispatcher] 分类器输出被截断（ustb-sal/deepseek-v4.1-flash，未设上限，0 字）')).toBe(true)
   })
 
+  // 名单读口抛错时，日志里就剩这一句「返回空表」：留痕全靠它。
+  it('白名单：工具名单读取失败', () => {
+    expect(mirrorsToStderr('[dispatcher] globalToolNames 读取失败，返回空表：boom')).toBe(true)
+    expect(mirrorsToStderr('[dispatcher] registry.names() 读取失败，返回空表：boom')).toBe(true)
+  })
+
   it('白名单外：量大的 warn 只走 logger', () => {
     expect(mirrorsToStderr('[dispatcher] allowedPresets 里有注册表没有的档：t9（这几档永远选不到）')).toBe(false)
     expect(mirrorsToStderr('[dispatcher] router whitelist dropped 1 name(s)')).toBe(false)
     expect(mirrorsToStderr('票 t-1 的状态通知没发出去：gone')).toBe(false)
-    // 判据是前缀不是包含：句子中间出现关键字不算。
+  })
+
+  // 精确前缀的边界：这两句带 `[dispatcher]` 但不在白名单里，绝不能因为前缀相同就进。
+  it('白名单外：白名单重装与 worker deny 不抄 stderr', () => {
+    expect(
+      mirrorsToStderr('[dispatcher] router whitelist installed on the main session (15/15 tools registered)'),
+    ).toBe(false)
+    expect(mirrorsToStderr('[dispatcher] worker subagents hide 7 tool(s): memory_save, memory_recall')).toBe(false)
+  })
+
+  it('前缀不对就不算：判据是开头不是包含', () => {
+    // 句子中间出现关键字不算。
     expect(mirrorsToStderr('前缀不对 [dispatcher] 分类器失败')).toBe(false)
     expect(mirrorsToStderr('')).toBe(false)
   })

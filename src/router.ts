@@ -790,7 +790,10 @@ export function installPresetTrim(agent: RouterAgent, options: RouterOptions): P
 function globalToolNames(options: RouterOptions): readonly string[] {
   try {
     return options.registry?.names?.() ?? []
-  } catch {
+  } catch (error) {
+    options.log?.(
+      `[dispatcher] globalToolNames 读取失败，返回空表：${error instanceof Error ? error.message : String(error)}`,
+    )
     return []
   }
 }

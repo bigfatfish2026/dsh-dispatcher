@@ -56,7 +56,10 @@ export function installRestrict(ctx: Context, config: Config, deps: RestrictInst
         // 全局视角）；少了这档，visibleSurface 拿到的全局名单恒为空，工具面算不出来。
         const listed = tools?.schemas?.() ?? tools?.getAll?.() ?? []
         return listed.map((schema) => schema.name)
-      } catch {
+      } catch (error) {
+        deps.warn(
+          `[dispatcher] registry.names() 读取失败，返回空表：${error instanceof Error ? error.message : String(error)}`,
+        )
         return []
       }
     },
