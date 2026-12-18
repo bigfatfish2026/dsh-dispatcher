@@ -669,7 +669,7 @@ export class TicketDesk {
           const head = Array.from(goal).slice(0, 40).join('')
           this.warn(
             `[dispatcher] 选档驳回 rule=${rejection.rule} preset=${decision.preset} ` +
-              `source=${decision.source} brief=${brief} goal=${head} 原因=${rejection.reason}`,
+              `publisher=${actor.sessionId} source=${decision.source} brief=${brief} goal=${head} 原因=${rejection.reason}`,
           )
           throw new PresetRejectedError(rejection)
         }
@@ -1884,7 +1884,7 @@ export class TicketDesk {
         if (rejection) {
           const head = Array.from(ticket.goal).slice(0, 40).join('')
           this.warn(
-            `[dispatcher] 执行轮选档驳回 rule=${rejection.rule} preset=${decision.preset} ` +
+            `[dispatcher] 执行轮选档驳回 票=${ticket.id} rule=${rejection.rule} preset=${decision.preset} ` +
               `source=${decision.source} brief=${brief} goal=${head} 原因=${rejection.reason}；` +
               '票挂起等人换档，不照派',
           )

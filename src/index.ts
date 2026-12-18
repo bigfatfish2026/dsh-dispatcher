@@ -110,6 +110,11 @@ export { intentPlanLines } from './tools-shared'
  *   读口抛错时，日志里就只剩「返回空表」这一句（2026-12-16 t-mxq6piwb-nuh9）；名单
  *   一空，工具面就算不出来，落不了台只能事后猜。两条分开写，别收成整个
  *   `[dispatcher]`：白名单重装、worker deny 这类每会话一次的行不值得再抄一份。
+ * - `[dispatcher] 选档驳回` / `[dispatcher] 执行轮选档驳回`：档位守卫驳掉的开票轮
+ *   与执行轮两行（rule0 档不存在或工具面读不出、rule1 不在 allowedPresets、
+ *   rule2 要跑命令却没 bash）。驳回不建票、不派活，票面和事件里都看不到，日志
+ *   不进 journal 就等于没发生（2026-12-18 t-mxsg6ix9）。只有真驳回才走这里，
+ *   正常开票/派活不经过，不刷屏。
  *
  * 判据是文案前缀，不是调用点：调用点散在 router / installer 里，改前缀比传
  * 一个新参数进每一层便宜，而这些行本来就该被 grep。
@@ -120,6 +125,8 @@ const STDERR_MARKERS: readonly string[] = [
   '[dispatcher] 命令判定',
   '[dispatcher] globalToolNames',
   '[dispatcher] registry.names()',
+  '[dispatcher] 选档驳回',
+  '[dispatcher] 执行轮选档驳回',
 ]
 
 /** 这条日志要不要同时写 stderr。 */

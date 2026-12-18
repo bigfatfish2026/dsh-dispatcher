@@ -45,6 +45,20 @@ describe('mirrorsToStderr', () => {
     expect(mirrorsToStderr('[dispatcher] registry.names() 读取失败，返回空表：boom')).toBe(true)
   })
 
+  // 驳回不建票、不派活，票面和事件里都看不到：journal 是唯一账本。
+  it('白名单：开票轮与执行轮选档驳回', () => {
+    expect(
+      mirrorsToStderr(
+        '[dispatcher] 选档驳回 rule=needs-command-no-bash preset=t2 publisher=session-main source=llm brief=拆票台 goal=要真的用 bash 跑命令 原因=任务要执行命令',
+      ),
+    ).toBe(true)
+    expect(
+      mirrorsToStderr(
+        '[dispatcher] 执行轮选档驳回 票=t-1 rule=not-allowed preset=t9 source=default brief=查源码 原因=不在 allowedPresets（t1）里；票挂起等人换档，不照派',
+      ),
+    ).toBe(true)
+  })
+
   it('白名单外：量大的 warn 只走 logger', () => {
     expect(mirrorsToStderr('[dispatcher] allowedPresets 里有注册表没有的档：t9（这几档永远选不到）')).toBe(false)
     expect(mirrorsToStderr('[dispatcher] router whitelist dropped 1 name(s)')).toBe(false)

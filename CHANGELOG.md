@@ -14,7 +14,7 @@ Tests: 新增 `tests/pg-mirror.test.ts` 7 条（双写内容一致、pg 写失�
 
 提示段按「这段讲哪些工具」判，不再按段名拼。新增配置 `promptSectionFamilies`（段名 → 工具 glob 表，默认 11 行），`tool:bili-notify` 现在认得 `bili_mentions` / `bili_replies` / `bili_comment_reply`，`tool:jobs` 认得 `job_*`，`tool:workflow` 认得 `subagent`——这三段以前因为段名凑不出成员而永远剪不掉。表外的 `tool:<group>` 段照旧按前缀/后缀判，`mcp:<server>` 照旧按自己的命名空间判。
 
-裁剪判据的「工具可不可见」从 `assembly.tools` 换成**会话的工具面上限**：`assembly.tools` 是 restriction 之前的全量，拿它判等于每个段都「有成员可见」，一个都剪不掉；上限按 `ctx.tools.get(name, agent.ctx)` 逐个探（restriction 会读成 absent），全局名字取自插件 ctx 的 `tools.schemas()`。`src/router.ts` 拆出 `installAgentCore` / `installWorkerRestrict`，新增 `installPresetTrim`：挂了 preset 的会话（工具面归那档）现在也挂裁剪钩子，只剥对不上的说明段、不装任何 restriction，同一只会话重复 `agent/created` 只挂一遍。新增 `promptPruneLog`（默认 true）：每拍装配都打一行 `[dispatcher] pruned N sections for hidden tools: …`，不再一轮只打一次。
+裁剪判据的「工具可不可见」从 `assembly.tools` 换成**会话的工具面上限**：`assembly.tools` 是 restriction 之前的全量，拿它判等于每个段都「有成员可见」，一个都剪不掉；上限按 `ctx.tools.get(name, agent.ctx)` 逐个探（restriction 会读成 absent），全局名字取自插件 ctx 的 `tools.schemas()`。`src/router.ts` 拆出 `installAgentCore` / `installWorkerRestrict`，新增 `installPresetTrim`：挂了 preset 的会话（工具面归那档）现在也挂裁剪钩子，只剥对不上的说明段、不装任何 restriction，同一只会话重复 `agent/created` 只挂一遍。新增 `promptPruneLog`（默认 true）：裁剪批次变了才打一行 `[dispatcher] pruned N …，K 种：…`（按段名计数聚合，同一批再装配不再重复），不再一轮只打一次。
 
 `[dispatcher]` 的 warn / info 同时写 stderr。`ctx.logger` 在本机不落 journald，提示段裁剪因此静默了好几周——现在 `journalctl --user -u dsh-qqbot | grep pruned` 能看见。
 
@@ -29,6 +29,12 @@ Tests: 新增 `tests/pg-mirror.test.ts` 7 条（双写内容一致、pg 写失�
 判据拼装也收在这里：config 新增 `criteria`（`labels` / `required` / `silent` / `expectedPresets`）。`labels` 把工具名 glob（只认 `*`，整名锚定、区分大小写）换成能力标签，数组顺序即输出顺序；`required` 是每档都该有的基线名字，缺了照算、由 `onMissing` 决定打不打 warn；`silent` 是不出标签的名字；`expectedPresets` 只当档数告警阈值，不补空档。工具名到标签的对应只在配置里留一份，代码不存第二份名单。新增 `composeCriteria` / `labelsFromAllow` 两个纯函数拼出「promptSuffix + 工具面（由 allow 生成）：有 …；无 …。」，空集合不占位。五种 warn 都以 `crit_` 开头、同一行只打一次：`crit_labels_missing`（没配 labels）、`crit_unknown_tool`（工具名没命中任何标签，也不是 required / silent）、`crit_missing_required`（`required.names` 里缺的名字）、`crit_presets_short`（扫到的档数少于 `expectedPresets`）、`crit_allow_empty`（只给了 deny，或 allow 被 deny 扣空）。取不到档位（目录为空、档没声明、toolset 读不出）一律降级为不分档并 warn，不静默。`PresetCriteriaSnapshot` 类型也收在这里定义一份，`publish.ts` 按 `import type` 引用，不再两边各留一份。
 
 ### Fixed
+
+`[dispatcher] pruned` 不再每拍重复：`system-prompt/assemble` 每步都跑、裁剪结论一轮内不变，审计取样 98 行只有 5 种，全是同一批的重复。现在同一会话同一批只打一行，行内按段名计数聚合（`pruned 4 sections for hidden tools，4 种：tool:browser, mcp:github`，重复段名写 `tool:browser×2`），段顺序变化不触发新行，批次变了才再打；`promptPruneLog: false` 仍是整个绑定只打第一行。可见性判据与剪裁结果一个字节没动。
+
+`[dispatcher] 选档驳回` / `[dispatcher] 执行轮选档驳回` 现在落 journald：两条前缀加进 `STDERR_MARKERS`。desk 早就在驳回时 `warn`，但 `ctx.logger` 本机不落 journald，journal 里数不到真实驳回次数。开票轮那行补 `publisher=<会话>`（票还没建），执行轮那行补 `票=<票号>`；正常开票/派活不经过这两行。驳回分支仍是 rule0 档不存在或工具面读不出、rule1 不在 `allowedPresets`、rule2 要跑命令却没 bash；「没有可用档位」与收票台名额满走别的出口。
+
+Tests: 新增 prompt 聚合/去重 3 条、stderr 驳回前缀 1 条、正常开票不打驳回日志 1 条，并把执行轮驳回用例补上票号断言。
 
 `dispatcher:sweep` 运行时上下文补上 `order: 130`：`PromptContext` 要求有限数字，这条从 waterfall 追加、绕过了 `systemPrompt.context()` 的注册校验，缺 order 时以 `NaN` 参与排序（现在靠「追加在最后、不再排序」才没露馅）。130 落在内置运行上下文（100–120）之后、宿主源码快照（200）之前；不改变当前快照顺序。`tests/sweep-snapshot.test.ts` 与 `tests/main-session.test.ts` 照旧按名字取 `.text`，全量 84 文件 1032 条全绿。
 

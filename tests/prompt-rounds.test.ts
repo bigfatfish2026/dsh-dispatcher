@@ -433,6 +433,8 @@ describe('执行轮接线：原会话还在就 followup', () => {
     expect(ticket.phase).toBe('gated')
     expect(ticket.note).toContain('执行命令')
     expect(h.backend.kinds()).toContain('gated')
+    // 日志要能对上是哪张票被驳的，不然 journal 里只有次数没有对象。
+    expect(h.warnings.join('')).toContain(`执行轮选档驳回 票=${id}`)
     expect(h.warnings.join('')).toContain('执行轮选档驳回')
   })
 

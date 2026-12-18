@@ -39,6 +39,19 @@ describe('开票：选档驳回', () => {
     // 日志一行：哪张活、选中哪档、哪条规则、为什么。
     expect(h.warnings.join('\n')).toMatch(/选档驳回 rule=needs-command-no-bash preset=t2/)
     expect(h.warnings.join('\n')).toContain('brief=拆票台')
+    // 票还没建，日志得指得出是哪个会话的哪一次开票。
+    expect(h.warnings.join('\n')).toContain(`publisher=${h.main.sessionId}`)
+  })
+
+  it('正常开票不打驳回日志：只有真驳回才落地', async () => {
+    const h = makeDesk({
+      presets: fakePresets(PRESETS, 't1', TOOLS),
+      classify: fakeClassifier('t1'),
+      config: { defaultPreset: 't1', allowedPresets: ['t0', 't1', 't2'] },
+    })
+    const receipt = await h.desk.open({ ...INTENT, goal: '读一遍这三个文件，比一比哪份新' }, h.main)
+    expect(receipt.preset).toBe('t1')
+    expect(h.warnings.join('\n')).not.toContain('选档驳回')
   })
 
   it('驳回不占名额：执行名额计数不变，下一张正常票照开', async () => {
