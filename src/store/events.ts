@@ -25,11 +25,17 @@ export type TicketOrigin = 'main' | 'ego'
 /** 一步动作能不能撤：能自动对消 / 只能人工按指南撤 / 撤不回。 */
 export type Reversibility = 'auto' | 'manual' | 'none'
 
-/** 动作会碰什么。三栏都可空，但写清才有审计价值。 */
+/**
+ * 动作会碰什么。四栏都可空，但写清才有审计价值。
+ *
+ * `reachable`：这改是否扩大可达改动集合。`false` 就是递减——只能靠重写
+ * scaffold 撑开；老票没有这一栏，缺席就是未标。
+ */
 export interface IntentImpact {
   paths?: string[]
   services?: string[]
   remotes?: string[]
+  reachable?: boolean
 }
 
 /** 预演结果：`ok:false` 是闸降级的依据，`detail` 是人看的理由。 */

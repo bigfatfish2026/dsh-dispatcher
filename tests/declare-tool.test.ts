@@ -58,6 +58,14 @@ function worker(host: FakePluginHost, id: string): unknown {
   return host.makeAgent('subagent', id)
 }
 
+/** 跑工具的 output.render：模型看到的就是这一段文本。 */
+function render(host: FakePluginHost, name: string, args: Record<string, unknown>, value: unknown): string {
+  const output = host.definition(name).output as {
+    render?: (args: Record<string, unknown>, value: unknown) => Array<{ type: string; text: string }>
+  }
+  return (output.render?.(args, value) ?? []).map((block) => block.text).join('\n')
+}
+
 const plan = {
   summary: '加 resources.ts 并补测试',
   files: [
@@ -302,5 +310,66 @@ describe('dispatch_declare', () => {
       call('dispatch_declare', { intent }, { agent: worker(host, 'worker-probe-1') }),
     ).rejects.toThrow(/declare 必须给 plan/)
     expect(rows(file)).toHaveLength(before)
+  })
+
+  it('传 impact.reachable：事件、快照、回执都带该字段，resources 计数不含它', async () => {
+    const file = probeTicket()
+    const { host, call } = mount(file)
+
+    const output = (await call(
+      'dispatch_declare',
+      {
+        plan,
+        intent: {
+          writes: ['file:/tmp/a.ts'],
+          impact: { reachable: true },
+          reversibility: 'auto',
+        },
+      },
+      { agent: worker(host, 'worker-probe-1') },
+    )) as { id: string; files: number; resources: number; reachable?: boolean }
+    expect(output).toMatchObject({ id: 't-probe', files: 2, resources: 1, reachable: true })
+
+    const written = rows(file).at(-1)!
+    expect((written.intent as { impact?: unknown }).impact).toEqual({ reachable: true })
+    const snapshot = new TicketStore(file).get('t-probe')!
+    expect(snapshot.intent?.impact).toEqual({ reachable: true })
+    expect(render(host, 'dispatch_declare', {}, output)).toContain('reachable：是')
+  })
+
+  it('impact.reachable=false：回执标「递减，需配 scaffold 重写」', async () => {
+    const file = probeTicket()
+    const { host, call } = mount(file)
+
+    const output = (await call(
+      'dispatch_declare',
+      {
+        plan,
+        intent: { impact: { reachable: false }, reversibility: 'manual' },
+      },
+      { agent: worker(host, 'worker-probe-1') },
+    )) as { resources: number; reachable?: boolean }
+    expect(output).toMatchObject({ resources: 0, reachable: false })
+    expect(new TicketStore(file).get('t-probe')!.intent?.impact).toEqual({ reachable: false })
+
+    const text = render(host, 'dispatch_declare', {}, output)
+    expect(text).toContain('reachable：否（递减，需配 scaffold 重写）')
+  })
+
+  it('不传 impact.reachable：事件与回执都没有这一栏，回执文本不变', async () => {
+    const file = probeTicket()
+    const { host, call } = mount(file)
+
+    const output = (await call(
+      'dispatch_declare',
+      { plan, intent: { writes: ['file:/tmp/a.ts'], reversibility: 'auto' } },
+      { agent: worker(host, 'worker-probe-1') },
+    )) as Record<string, unknown>
+    expect(output).not.toHaveProperty('reachable')
+
+    const written = rows(file).at(-1)!
+    const intentRow = written.intent as { impact?: Record<string, unknown> }
+    expect(intentRow.impact ?? {}).not.toHaveProperty('reachable')
+    expect(render(host, 'dispatch_declare', {}, output)).not.toContain('reachable')
   })
 })

@@ -313,6 +313,7 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
                           paths: { type: 'array', items: { type: 'string' } },
                           services: { type: 'array', items: { type: 'string' } },
                           remotes: { type: 'array', items: { type: 'string' } },
+                          reachable: { type: 'boolean' },
                         },
                       },
                       reversibility: { type: 'string', enum: ['auto', 'manual', 'none'] },
@@ -552,6 +553,7 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
                           paths: { type: 'array', items: { type: 'string' } },
                           services: { type: 'array', items: { type: 'string' } },
                           remotes: { type: 'array', items: { type: 'string' } },
+                          reachable: { type: 'boolean' },
                         },
                       },
                       reversibility: { type: 'string', enum: ['auto', 'manual', 'none'] },
@@ -750,11 +752,17 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
           impact: {
             type: 'object',
             additionalProperties: false,
-            description: 'What the work touches. Paths, services and remotes, as concrete strings.',
+            description:
+              'What the work touches. Paths, services and remotes as concrete strings; reachable says whether the change expands the reachable change set (false = 递减，需配 scaffold 重写).',
             properties: {
               paths: { type: 'array', items: { type: 'string' }, description: 'File or directory paths.' },
               services: { type: 'array', items: { type: 'string' }, description: 'systemd units or other services.' },
               remotes: { type: 'array', items: { type: 'string' }, description: 'git remotes / hosts / accounts.' },
+              reachable: {
+                type: 'boolean',
+                description:
+                  'Whether this change expands what is reachable (new capability / scaffold). false = shrinking only, needs a scaffold rewrite (递减，需配 scaffold 重写).',
+              },
             },
           },
           reversibility: {
@@ -809,6 +817,10 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
             items: { type: 'string' },
             description: 'Relative resources kept as-is because the ticket has no dir; write absolute paths.',
           },
+          reachable: {
+            type: 'boolean',
+            description: 'Whether the change expands the reachable change set; absent when not declared.',
+          },
         },
       },
       render: (_args, value) => {
@@ -817,6 +829,13 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
           // 以前的英文回执被子会话读成「已经判过、放行了」。
           `ticket ${value.id} 已登记 ${value.files} 个文件、${value.resources} 个资源，等探路收工后判定冲突`,
         ]
+        if (value.reachable !== undefined) {
+          lines.push(
+            value.reachable
+              ? 'reachable：是（扩大可达改动集合）'
+              : 'reachable：否（递减，需配 scaffold 重写）',
+          )
+        }
         // 声明落盘的是绝对路径：相对路径解析成了什么，当场回显，别让子会话自己猜。
         if (value.resolved?.length) {
           lines.push('路径已按票的 dir 解析：')
@@ -846,6 +865,7 @@ export function installTools(ctx: Context, deps: ToolsInstallerDeps): WorkerTick
         resources: receipt.resources,
         resolved: receipt.resolved,
         unresolved: receipt.unresolved,
+        ...(receipt.reachable !== undefined ? { reachable: receipt.reachable } : {}),
       }
     },
   })

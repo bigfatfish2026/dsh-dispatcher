@@ -293,6 +293,8 @@ export interface DeclareReceipt {
   resolved: ResolvedResource[]
   /** 没解析的相对路径（票上没有 dir 可依）：原样落盘，回执里明说。 */
   unresolved: string[]
+  /** 这改是否扩大可达改动集合；没标这一栏就没有。 */
+  reachable?: boolean
 }
 
 /** 声明落盘时的一条路径解析对照。 */
@@ -931,6 +933,7 @@ export class TicketDesk {
       // 51 秒，就是因为声明落盘后没人重判，只能等下一次收工。
       await this.releaseBlocked()
       const after = this.log.get(target.id)!
+      const reachable = declared.intent.impact?.reachable
       return {
         id: target.id,
         status: after.status,
@@ -939,6 +942,7 @@ export class TicketDesk {
         resources,
         resolved: declared.resolved,
         unresolved: declared.unresolved,
+        ...(reachable !== undefined ? { reachable } : {}),
       }
     })
   }

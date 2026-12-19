@@ -50,11 +50,13 @@ export function intentSpecOf(raw: unknown): IntentSpec | undefined {
     const paths = stringsOf(impact.paths)
     const services = stringsOf(impact.services)
     const remotes = stringsOf(impact.remotes)
-    if (paths || services || remotes) {
+    const reachable = typeof impact.reachable === 'boolean' ? impact.reachable : undefined
+    if (paths || services || remotes || reachable !== undefined) {
       spec.impact = {
         ...(paths ? { paths } : {}),
         ...(services ? { services } : {}),
         ...(remotes ? { remotes } : {}),
+        ...(reachable !== undefined ? { reachable } : {}),
       }
     }
   }
@@ -226,6 +228,9 @@ export function intentPlanLines(view: {
       ['remotes', impact?.remotes],
     ] as const) {
       if (list && list.length) parts.push(`${label} ${list.join(' ')}`)
+    }
+    if (impact?.reachable !== undefined) {
+      parts.push(impact.reachable ? 'reachable 是' : 'reachable 否（递减，需配 scaffold 重写）')
     }
     if (intent.writes?.length) parts.push(`writes ${intent.writes.length}`)
     if (intent.reads?.length) parts.push(`reads ${intent.reads.length}`)
