@@ -8,7 +8,6 @@ import { dirname, join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config } from '../config'
 import { createTicketBackend, resolveStateFile } from '../store'
-import { PgMirrorTicketStore } from '../store/pg'
 import { createTicketEventPublisher } from '../store/bus'
 import type { TicketEventPublisher, TicketEventsService } from '../store/bus'
 import { TicketLog } from '../store/log'
@@ -58,13 +57,27 @@ export function installStore(ctx: Context, config: Config, deps: StoreInstallerD
     },
     warn,
   )
-  // dispose 时把镜像的定时器、最后一次追赶、连接池和主库一起收掉（close 幂等）。
-  if (backend instanceof PgMirrorTicketStore) {
+  // dispose 时关掉支持 close 的后端：PgMirror 收定时器/追赶/连接池和主库，
+  // SqliteTicketStore 关连接。close 可能同步抛（重复关闭）或返回 Promise（pg 池），
+  // 统一兜住；本地标志保证只关一次。
+  const closable = backend as { close?: () => void | Promise<void> }
+  if (typeof closable.close === 'function') {
+    let closing = false
+    const close = closable.close.bind(backend)
     ctx.effect(
       () => () => {
-        void backend.close().catch(() => {})
+        if (closing) return
+        closing = true
+        try {
+          const result = close()
+          if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            void Promise.resolve(result).catch(() => {})
+          }
+        } catch {
+          // 后端可能已被别处关闭：卸载不能因此失败。
+        }
       },
-      'dsh-dispatcher.pg-mirror-close',
+      'dsh-dispatcher.backend-close',
     )
   }
   // 惰性探测：dsh-events 可能比 dispatcher 晚 apply（loader 并发，行序不保证），
@@ -119,6 +132,8 @@ export function installStore(ctx: Context, config: Config, deps: StoreInstallerD
     publisher,
     resolvePublisher,
   )
+  // 兜底：插件卸载时丢掉旧 log 的内存投影与订阅，别随长驻对象多留一份。
+  ctx.effect(() => () => log.dispose(), 'dsh-dispatcher.ticket-log')
 
   // ── 统一只读出口 ────────────────────────────────────────────────
   // `/tickets` 指令（进程内）与桌宠（读文件/子进程）看的是同一份读数：CLI、

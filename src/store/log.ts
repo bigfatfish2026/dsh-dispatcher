@@ -118,6 +118,18 @@ export class TicketLog {
   }
 
   /**
+   * 卸载兜底：丢掉内存投影、旁路订阅和加载标记，让旧实例不再随长驻对象存活。
+   *
+   * 幂等；后端句柄（sqlite 连接等）由安装器另行关闭，这里不碰 backend。
+   * 不清 emitter / publisher：它们由构造方持有，下次装载会拿到全新的 TicketLog。
+   */
+  dispose(): void {
+    this.state = new Map()
+    this.committed.clear()
+    this.loaded = false
+  }
+
+  /**
    * 读之前的兜底：只问后端一次「变了吗」，没变就直接用投影。变了（别的进程
    * 追加、有人手改了文件、日志被截断）才整份重放一次——不是每次都重新折叠。
    */

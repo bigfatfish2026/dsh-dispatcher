@@ -7,6 +7,9 @@ import type { TicketBackend } from '../src/store/backend'
 import type { TicketEvent } from '../src/store'
 import { JsonlTicketStore } from '../src/store/jsonl'
 import { SqliteTicketStore } from '../src/store/sqlite'
+import { TicketLog } from '../src/store/log'
+import { installStore } from '../src/installers/store'
+import type { Config } from '../src/config'
 
 const dirs: string[] = []
 
@@ -122,5 +125,99 @@ describe('门面只认 TicketBackend 接口', () => {
     const first = store.get(ticket.id)
     expect(store.get(ticket.id)).toBe(first)
     expect(backend.changed()).toBe(false)
+  })
+})
+
+/** 最小 ctx：只收 ctx.effect 的 disposer，模拟 Cordis 卸载时倒序调用。 */
+function effectHost() {
+  const stops: Array<() => void> = []
+  const ctx = {
+    effect(callback: () => () => void) {
+      const stop = callback()
+      stops.push(stop)
+      return stop
+    },
+    provide() {
+      return () => {}
+    },
+  }
+  return {
+    ctx,
+    stops,
+    dispose() {
+      for (const stop of [...stops].reverse()) stop()
+    },
+  }
+}
+
+function storeConfig(stateFile: string, overrides: Record<string, unknown> = {}): Config {
+  return {
+    stateFile,
+    store: { backend: 'jsonl' },
+    snapshotEnabled: false,
+    briefMaxColumns: 20,
+    waitingMinutes: 12,
+    blockedMinutes: 60,
+    ...overrides,
+  } as unknown as Config
+}
+
+describe('卸载收尾', () => {
+  it('TicketLog.dispose 清掉投影与旁路订阅，之后读写仍正确', () => {
+    const log = new TicketLog(new MemoryBackend())
+    const ticket = log.open('a')
+    let calls = 0
+    log.onCommitted(() => {
+      calls += 1
+    })
+    log.update(ticket.id, { status: 'running' })
+    expect(calls).toBe(1)
+
+    log.dispose()
+    log.dispose()
+    log.update(ticket.id, { status: 'done' })
+    expect(calls).toBe(1)
+    expect(log.get(ticket.id)?.status).toBe('done')
+  })
+
+  it('store 安装器卸载时 dispose TicketLog，旁路订阅不再触发', () => {
+    const file = tempFile()
+    const host = effectHost()
+    const installed = installStore(host.ctx as never, storeConfig(file), {
+      warn: () => {},
+      info: () => {},
+      service: () => undefined,
+    })
+    const ticket = installed.log.open('a')
+    let calls = 0
+    installed.log.onCommitted(() => {
+      calls += 1
+    })
+    installed.log.update(ticket.id, { status: 'running' })
+    expect(calls).toBe(1)
+
+    host.dispose()
+    installed.log.update(ticket.id, { status: 'done' })
+    expect(calls).toBe(1)
+  })
+
+  it('store 安装器卸载时关闭 sqlite backend，重复卸载不抛', () => {
+    const file = tempFile()
+    const host = effectHost()
+    const installed = installStore(
+      host.ctx as never,
+      storeConfig(file, { store: { backend: 'sqlite' } }),
+      { warn: () => {}, info: () => {}, service: () => undefined },
+    )
+    installed.log.open('a')
+    expect(installed.log.list()).toHaveLength(1)
+
+    host.dispose()
+    // 库句柄真的关了：再读会撞 database is not open。
+    expect(() => installed.log.list()).toThrow(/not open/)
+    // 再跑一遍所有 disposer：close 外层有一次性保护。
+    expect(() => {
+      for (const stop of host.stops) stop()
+    }).not.toThrow()
   })
 })
