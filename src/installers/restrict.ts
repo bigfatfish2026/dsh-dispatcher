@@ -42,6 +42,31 @@ export function installRestrict(ctx: Context, config: Config, deps: RestrictInst
   let announced = false
   let workerAnnounced = false
   let tearingDown = false
+  /**
+   * 挂在长驻 agent.ctx 上的 effect disposer：agent 活得比插件久，插件卸载时
+   * 不主动撤销这些 effect，旧插件闭包就被 agent 钉住（热载一次留一份）。
+   */
+  const releases = new Set<() => unknown>()
+  const trackRelease = (disposer: unknown): void => {
+    if (typeof disposer !== 'function') return
+    const release = disposer as () => unknown
+    if (tearingDown) {
+      // 收台与注册撞车：直接撤掉，别把旧实例的新 hook 留在 agent 上。
+      runRelease(release)
+      return
+    }
+    releases.add(release)
+  }
+  const runRelease = (release: () => unknown): void => {
+    try {
+      const result = release()
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).catch(() => {})
+      }
+    } catch {
+      // 宿主可能已经先一步撤销这个 effect；收台不能因此中断。
+    }
+  }
   const registry = {
     get(name: string): unknown {
       const tools = (ctx as { tools?: { get?: (name: string) => unknown } }).tools
@@ -77,6 +102,7 @@ export function installRestrict(ctx: Context, config: Config, deps: RestrictInst
     registry,
   }
   const install = (agent: RouterAgent): void => {
+    if (tearingDown) return
     // 会话自带档：工具面上限归那档的 toolset，dispatcher 的 allow / worker deny
     // 都不该再叠一层（叠上去只会取交集，把档里给的工具剪掉）。但提示段还得剥：
     // 段是全局注册的，档没给的工具有一段照样会被读到。没档的会话照旧走下面。
@@ -85,7 +111,9 @@ export function installRestrict(ctx: Context, config: Config, deps: RestrictInst
       if (trims.has(agent)) return
       const binding = installPresetTrim(agent, options)
       trims.set(agent, binding)
-      agent.ctx.effect(() => () => binding?.dispose(), 'dsh-dispatcher.preset-prompt-release')
+      trackRelease(
+        agent.ctx.effect(() => () => binding?.dispose(), 'dsh-dispatcher.preset-prompt-release'),
+      )
       return
     }
     const worker = isWorkerSession(agent.session.header.origin)
@@ -98,10 +126,12 @@ export function installRestrict(ctx: Context, config: Config, deps: RestrictInst
       bound.set(agent, binding)
       bindings.add(binding)
       const own = binding
-      agent.ctx.effect(() => () => {
-        own.dispose()
-        bindings.delete(own)
-      }, 'dsh-dispatcher.router-release')
+      trackRelease(
+        agent.ctx.effect(() => () => {
+          own.dispose()
+          bindings.delete(own)
+        }, 'dsh-dispatcher.router-release'),
+      )
     } else {
       binding.sync()
     }
@@ -131,7 +161,11 @@ export function installRestrict(ctx: Context, config: Config, deps: RestrictInst
     return undefined
   })
   ctx.effect(() => () => {
+    if (tearingDown) return
     tearingDown = true
+    // 先撤掉长驻 agent 上由本实例挂的 effect，再收剩下的 binding（幂等）。
+    for (const release of [...releases]) runRelease(release)
+    releases.clear()
     for (const binding of [...bindings]) binding.dispose()
     bindings.clear()
   }, 'dsh-dispatcher.router-teardown')

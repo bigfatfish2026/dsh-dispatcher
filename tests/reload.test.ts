@@ -125,6 +125,7 @@ interface FakeAgent {
 function fakeHost() {
   const registry = new Set<string>(DEFAULT_ROUTER_TOOLS)
   const agentDisposers: Array<() => void> = []
+  const activeAgentEffects: Array<{ label?: string }> = []
   const restricts: string[][] = []
   const events: string[] = []
   const prompts: unknown[] = []
@@ -142,9 +143,23 @@ function fakeHost() {
     const agent: FakeAgent = {
       session: { header: {} },
       ctx: {
-        effect(callback: () => () => void) {
-          disposers.push(callback())
-          return undefined
+        effect(callback: () => () => void, label?: string) {
+          const cleanup = callback()
+          let active = true
+          const entry = { label }
+          const dispose = (): void => {
+            if (!active) return
+            active = false
+            const at = activeAgentEffects.indexOf(entry)
+            if (at >= 0) activeAgentEffects.splice(at, 1)
+            const index = disposers.indexOf(dispose)
+            if (index >= 0) disposers.splice(index, 1)
+            cleanup()
+          }
+          disposers.push(dispose)
+          activeAgentEffects.push(entry)
+          agentDisposers.push(dispose)
+          return dispose
         },
         // The scoped prompt hook, which the dispatcher installs and then has to
         // be able to take down again.
@@ -254,6 +269,7 @@ function fakeHost() {
     prompts,
     warnings,
     agentDisposers,
+    activeAgentEffects,
     guardCount: () => guards,
     disposeAgents() {
       for (const entry of agents) for (const dispose of [...entry.disposers].reverse()) dispose()
@@ -288,6 +304,33 @@ describe('plugin reload', () => {
 
     // The agent scope dying later is the other owner: it must not dispose twice.
     host.disposeAgents()
+    expect(host.events.filter((event) => event === 'lift')).toHaveLength(2)
+    expect(host.events.filter((event) => event === 'guard-lift')).toHaveLength(2)
+  })
+
+  // 2026-12-21：agent.ctx 上的 effect disposer 以前没保存，插件卸载后旧闭包
+  // 还挂在长驻 agent 上（热载一次留一份）。这里钉住卸载会主动撤销这些 effect。
+  it('unregisters the effects it put on long-lived agent scopes on teardown', () => {
+    const host = fakeHost()
+    const plugin = host.mount()
+    apply(plugin.ctx as never, testConfig())
+
+    const owned = () =>
+      host.activeAgentEffects.filter(
+        (entry) =>
+          entry.label === 'dsh-dispatcher.router-tools' ||
+          entry.label === 'dsh-dispatcher.router-release' ||
+          entry.label === 'dsh-dispatcher.router-prompt' ||
+          entry.label === 'dsh-dispatcher.preset-prompt-release' ||
+          entry.label === 'dsh-dispatcher.preset-prompt',
+      )
+    expect(owned()).toHaveLength(6)
+
+    plugin.dispose()
+    expect(owned()).toHaveLength(0)
+
+    // 再收一次不能重入、不能重复 lift。
+    plugin.dispose()
     expect(host.events.filter((event) => event === 'lift')).toHaveLength(2)
     expect(host.events.filter((event) => event === 'guard-lift')).toHaveLength(2)
   })

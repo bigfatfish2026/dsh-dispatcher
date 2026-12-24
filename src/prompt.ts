@@ -449,7 +449,26 @@ export function bindPromptFilter(
   // 同一句话重复（2026-12-18 审计：98 行、5 种）。批次变了才算新信息。
   let saidBatch: string | undefined
   let stop: (() => void) | undefined
-  scope.effect(
+  let releaseEffect: (() => unknown) | undefined
+  let disposed = false
+  /**
+   * 撤销挂在长驻 scope 上的 effect：scope（agent.ctx）活得比插件久，不主动撤
+   * 的话旧闭包一直挂在 scope 上。重复调用是 no-op，宿主已撤也不算错。
+   */
+  const stopEffect = (): void => {
+    const release = releaseEffect
+    releaseEffect = undefined
+    if (typeof release !== 'function') return
+    try {
+      const result = release()
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).catch(() => {})
+      }
+    } catch {
+      // 宿主可能已经先一步撤销这个 effect；收台不能因此中断。
+    }
+  }
+  const registered = scope.effect(
     () => {
       stop = register('system-prompt/assemble', async (assembly, _context, next) => {
         // 监听器签名固定：这一层只看 next() 返回的装配结果。
@@ -486,9 +505,15 @@ export function bindPromptFilter(
     },
     options.effectLabel ?? 'dsh-dispatcher.router-prompt',
   )
+  if (typeof registered === 'function') releaseEffect = registered as () => unknown
 
   return {
     dispose() {
+      if (disposed) return
+      disposed = true
+      // 先撤 scope effect（cleanup 会把 stop 清掉），再补一刀兜住 effect 不返回
+      // disposer 的旧宿主；重复调用被 disposed 挡住。
+      stopEffect()
       stop?.()
       stop = undefined
     },

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_PROMPT_SECTION_FAMILIES, DEFAULT_ROUTER_TOOLS } from '../src/config'
 import {
+  bindPromptFilter,
   installPromptFilter,
   matchesToolPattern,
   mentionedToolNames,
@@ -471,20 +472,34 @@ describe('installPromptFilter', () => {
   function fakeScope(options: { scoped?: boolean } = {}) {
     const messages: string[] = []
     const hooks: PromptAssemblyHook[] = []
+    const effects: Array<() => void> = []
     const scope = {
       effect(callback: () => () => void) {
-        return callback()
+        const cleanup = callback()
+        let active = true
+        const dispose = (): void => {
+          if (!active) return
+          active = false
+          const index = effects.indexOf(dispose)
+          if (index >= 0) effects.splice(index, 1)
+          cleanup()
+        }
+        effects.push(dispose)
+        return dispose
       },
       ...(options.scoped === false
         ? {}
         : {
             on(_event: 'system-prompt/assemble', listener: PromptAssemblyHook) {
               hooks.push(listener)
-              return () => {}
+              return () => {
+                const index = hooks.indexOf(listener)
+                if (index >= 0) hooks.splice(index, 1)
+              }
             },
           }),
     }
-    return { scope, hooks, messages, log: (message: string) => void messages.push(message) }
+    return { scope, hooks, effects, messages, log: (message: string) => void messages.push(message) }
   }
 
   it('prunes the assembled prompt through the scoped hook', async () => {
@@ -584,6 +599,23 @@ describe('installPromptFilter', () => {
     })
     expect(installed).toBe(false)
     expect(messages[0]).toContain('system-prompt/assemble')
+  })
+
+  it('dispose 撤销 scope.effect 并移除监听，重复调用不抛', () => {
+    const { scope, hooks, effects } = fakeScope()
+    const binding = bindPromptFilter(scope, { allow: DEFAULT_ROUTER_TOOLS, surface: () => VISIBLE })
+    expect(binding).toBeDefined()
+    expect(effects).toHaveLength(1)
+    expect(hooks).toHaveLength(1)
+
+    binding!.dispose()
+    expect(effects).toHaveLength(0)
+    expect(hooks).toHaveLength(0)
+
+    // 幂等：再收一次不抛、也不重复清。
+    expect(() => binding!.dispose()).not.toThrow()
+    expect(effects).toHaveLength(0)
+    expect(hooks).toHaveLength(0)
   })
 
   it('drops every tool section when asked to, and only those', async () => {

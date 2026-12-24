@@ -436,6 +436,24 @@ function createRestrictInstaller(
   let disposed = false
   let syncing = false
   let armed = false
+  /**
+   * 挂在长驻 agent.ctx 上的 effect disposer：插件卸载时由 dispose 主动撤销，
+   * 不然旧 binding 的闭包一直留在 agent scope 上。
+   */
+  let releaseEffect: (() => unknown) | undefined
+  const stopEffect = (): void => {
+    const release = releaseEffect
+    releaseEffect = undefined
+    if (typeof release !== 'function') return
+    try {
+      const result = release()
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).catch(() => {})
+      }
+    } catch {
+      // 宿主可能已经先一步撤销这个 effect；收台不能因此中断。
+    }
+  }
   const state: RestrictionState = {
     agent,
     options,
@@ -446,12 +464,14 @@ function createRestrictInstaller(
     arm: () => {
       if (armed || disposed) return
       armed = true
-      agent.ctx.effect(() => () => dispose(), mode.effectLabel)
+      const release = agent.ctx.effect(() => () => dispose(), mode.effectLabel)
+      if (typeof release === 'function') releaseEffect = release as () => unknown
     },
   }
   const dispose = (): void => {
     if (disposed) return
     disposed = true
+    stopEffect()
     state.stopRestrict?.()
     state.stopRestrict = undefined
     state.promptBinding?.dispose()
