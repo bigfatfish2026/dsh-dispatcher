@@ -71,6 +71,27 @@ describe('主会话判据', () => {
     expect(filter.allows(undefined)).toBe(true)
   })
 
+  it('群聊的 /btw 旁路会话判掉，原因记 side', () => {
+    const filter = createMainSessionFilter({ prefs })
+    const side = { session: { id: 'session-side-1', header: { origin: 'side', parentSession: GROUP_ID } } }
+    expect(filter.allows(side)).toBe(false)
+    expect(filter.verdict(side)).toEqual({ main: false, reason: 'side', sessionId: 'session-side-1' })
+  })
+
+  it('私聊的 /btw 旁路会话也判掉，原因记 side', () => {
+    const filter = createMainSessionFilter({ prefs })
+    const side = { session: { id: 'session-side-2', header: { origin: 'side', parentSession: C2C_ID } } }
+    expect(filter.allows(side)).toBe(false)
+    expect(filter.verdict(side)).toEqual({ main: false, reason: 'side', sessionId: 'session-side-2' })
+  })
+
+  it('/btw 旁路会话没有 parentSession 时照旧判掉，原因记 side', () => {
+    const filter = createMainSessionFilter({ prefs })
+    const side = { session: { id: 'session-side-3', header: { origin: 'side' } } }
+    expect(filter.allows(side)).toBe(false)
+    expect(filter.verdict(side)).toEqual({ main: false, reason: 'side', sessionId: 'session-side-3' })
+  })
+
   it('跳过留 debug 一行；同一会话同一原因只记一次', () => {
     const lines: string[] = []
     const filter = createMainSessionFilter({ prefs, debug: (message) => lines.push(message) })
@@ -155,13 +176,17 @@ describe('巡检快照只进主会话', () => {
 })
 
 interface WakeAgent {
-  session?: { id?: string; header?: { origin?: string } }
+  session?: { id?: string; header?: { origin?: string; parentSession?: string } }
   followup?: (message: unknown) => Promise<unknown>
 }
 
-function wakeAgent(id: string, messages: string[]): WakeAgent {
+function wakeAgent(
+  id: string,
+  messages: string[],
+  header: { origin?: string; parentSession?: string } = {},
+): WakeAgent {
   return {
-    session: { id, header: {} },
+    session: { id, header },
     async followup(message) {
       const text = (message as { content?: Array<{ text?: string }> }).content?.[0]?.text
       if (text) messages.push(text)
@@ -188,6 +213,25 @@ describe('巡检唤醒只找主会话', () => {
     expect(mainMessages).toHaveLength(1)
     expect(mainMessages[0]).toContain('t-x')
     expect(lines.some((line) => line.includes('群聊'))).toBe(true)
+  })
+
+  it('列表里旁路会话在前也只投给主会话，旁路不收 wake', async () => {
+    const lines: string[] = []
+    const filter = createMainSessionFilter({
+      prefs: () => fakePrefs({ [C2C_KEY]: C2C_ID }),
+      debug: (message) => lines.push(message),
+    })
+    const sideMessages: string[] = []
+    const mainMessages: string[] = []
+    const side = wakeAgent('session-side-1', sideMessages, { origin: 'side', parentSession: C2C_ID })
+    const main = wakeAgent(C2C_ID, mainMessages)
+    const wake = createWake(() => ({ list: () => [side, main] }), filter)
+
+    expect(await wake('[sweep] 票 t-x 该看一眼了')).toBe(true)
+    expect(sideMessages).toHaveLength(0)
+    expect(mainMessages).toHaveLength(1)
+    expect(mainMessages[0]).toContain('t-x')
+    expect(lines.some((line) => line.includes('旁路'))).toBe(true)
   })
 
   it('指名的群聊会话送不进去就回落主会话，不吞话', async () => {

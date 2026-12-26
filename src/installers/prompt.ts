@@ -48,7 +48,9 @@ export function installPromptGuard(ctx: Context, config: Config, deps: PromptGua
       const assembled = await next()
       const agent = (context as { agent?: PromptAgent })?.agent
       const header = (context as { agent?: { session?: { header?: PromptHeader } } })?.agent?.session?.header
-      if (header?.origin === 'subagent') return assembled
+      // 子会话（subagent）和 /btw 旁路会话（side）都不是主会话：它们各有自己的
+      // 上下文，拿了主会话的派活话术会自相矛盾。判据同 tickets/main-session.ts。
+      if (header?.origin === 'subagent' || header?.origin === 'side') return assembled
       // 自带档的会话（ego helper 等）不是主会话：它拿到的是档里那套工具面，
       // 主会话的派活话术对它自相矛盾。判据与 installRestrict 共用同一个。
       if (hasComposedPreset(ctx, agent)) return assembled

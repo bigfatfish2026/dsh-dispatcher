@@ -127,6 +127,22 @@ describe('handoff policy text comes from config', () => {
     expect(text).toBeUndefined()
   })
 
+  it('旁路会话（side）不注主会话话术', async () => {
+    const text = await injectedSection(
+      { handoffPolicy: true },
+      { agent: { session: { header: { origin: 'side' } } } },
+    )
+    expect(text).toBeUndefined()
+  })
+
+  it('子会话（subagent）不注主会话话术', async () => {
+    const text = await injectedSection(
+      { handoffPolicy: true },
+      { agent: { session: { header: { origin: 'subagent' } } } },
+    )
+    expect(text).toBeUndefined()
+  })
+
   it('没挂档的会话照旧注入主会话话术', async () => {
     const text = await injectedSection(
       { handoffPolicy: true },

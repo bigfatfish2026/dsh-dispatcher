@@ -1,9 +1,9 @@
 /**
  * 「主会话」判据：巡检文字与唤醒只往主会话发。
  *
- * 宿主 `SessionHeader` 里没有渠道 / 群聊字段，只有 `origin`（子会话才有，值
- * `subagent`）和 `agentPreset`（见 `@deepseek-ai/dsh-session` 的
- * `SessionHeader` 定义）。光看 header 分不出 c2c 和群聊。
+ * 宿主 `SessionHeader` 里没有渠道 / 群聊字段，只有 `origin`（子会话值
+ * `subagent`、/btw 旁路值 `side`）和 `agentPreset`（见 `@deepseek-ai/dsh-session`
+ * 的 `SessionHeader` 定义）。光看 header 分不出 c2c 和群聊。
  *
  * qqbot 侧把渠道编进了会话键 `qqbot:<appId>:<c2c|group>:<peerId>`
  * （`dsh-qqbot/lib/session/session-manager.js` 的 `sessionKey()`），
@@ -11,15 +11,16 @@
  * `payload().sessionIds`（`dsh-qqbot/lib/model/prefs-readout.js`）。所以这里按
  * sessionId 反查会话键，键里是 `group` 的跳过，是 `c2c` 的放行。
  *
- * 判不出来一律按主会话放行，只有两件事会拦：
+ * 判不出来一律按主会话放行，只有三件事会拦：
  * - header 明说是子会话（`origin === 'subagent'`）；
+ * - header 明说是 /btw 旁路会话（`origin === 'side'`，一次性 fork，不收票台近况也不收唤醒）；
  * - qqbot 的会话键明说是群聊（`qqbot:<appId>:group:<peerId>`）。
  * 非 qqbot 部署（headless / TUI）没有这个服务，不能因此把巡检整个关掉。
  *
  * 跳过的原因要留痕（debug 一行），同一会话同一原因只记一次，别每个 step 刷屏。
  */
 export interface SessionLike {
-  session?: { id?: string; header?: { origin?: string } }
+  session?: { id?: string; header?: { origin?: string; parentSession?: string } }
 }
 
 /** 巡检出口共用的一把闸：装配钩子与唤醒各拿同一只。 */
@@ -38,6 +39,7 @@ export type MainSessionReason =
   | 'qqbot-c2c'
   | 'qqbot-group'
   | 'subagent'
+  | 'side'
   | 'no-session'
 
 export interface MainSessionVerdict {
@@ -86,6 +88,8 @@ function skipText(reason: MainSessionReason): string {
   switch (reason) {
     case 'subagent':
       return '子会话不收票台近况'
+    case 'side':
+      return '旁路会话（/btw）不收票台近况'
     case 'qqbot-group':
       return '群聊会话不收票台近况'
     default:
@@ -114,6 +118,10 @@ export function createMainSessionFilter(deps: MainSessionDeps = {}): MainSession
     const sessionId = session.id
     if (session.header?.origin === 'subagent') {
       return { main: false, reason: 'subagent', ...(sessionId ? { sessionId } : {}) }
+    }
+    // /btw 旁路只跑一轮就回收，不是主会话（不按父会话分群 / 私聊）。
+    if (session.header?.origin === 'side') {
+      return { main: false, reason: 'side', ...(sessionId ? { sessionId } : {}) }
     }
     if (!sessionId) return { main: true, reason: 'main' }
     let sessionIds: Record<string, string> | undefined
